@@ -52,18 +52,40 @@ function boot() {
   S.user = localStorage.getItem(LS.user) || '';
   S.jcode = localStorage.getItem('dk_jcode') || null;
   S.data = load(LS.data, null);
+  restoreSession();
   S.queue = load(LS.queue, []);
   S.drafts = load(LS.drafts, {});
   S.role = S.data && S.data._role || '';
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
   $('#who').onclick = function () { location.hash = 'who'; };
   $('#sync').onclick = function () { sync(true); };
+  if ($('#refresh')) $('#refresh').onclick = refreshPage;
+  window.addEventListener('pagehide', keepSession); window.addEventListener('beforeunload', keepSession);
   window.addEventListener('hashchange', route);
   window.addEventListener('online', function () { sync(); });
   window.addEventListener('offline', paintSync);
   setInterval(function () { sync(); }, 120000);
   route();
   sync();
+}
+// A refresh keeps Jonny and Paul signed in: their passcodes are kept for this browser tab only (gone when the app is closed),
+// and only if the app was used in the last 5 minutes – the same as the usual sign-out time.
+function keepSession() {
+  try {
+    sessionStorage.setItem('dk_sess', JSON.stringify({ at: Date.now(), user: S.user, jcode: S.jcode && !office() ? S.jcode : null,
+      pcode: S.pcode || null, pcodeAt: S.pcodeAt || 0, pcodeFor: S.pcodeFor || '' }));
+  } catch (e) { }
+}
+function restoreSession() {
+  var s = null; try { s = JSON.parse(sessionStorage.getItem('dk_sess') || 'null'); sessionStorage.removeItem('dk_sess'); } catch (e) { }
+  if (!s || Date.now() - (s.at || 0) > 5 * 60000 || s.user !== S.user) return;
+  if (s.jcode && S.user === owner() && !S.jcode) S.jcode = s.jcode;
+  if (s.pcode && s.pcodeFor === S.user && Date.now() - (s.pcodeAt || 0) < 5 * 60000) { S.pcode = s.pcode; S.pcodeAt = s.pcodeAt; S.pcodeFor = s.pcodeFor; }
+}
+// ⟳ Refresh: reloads the page with the latest figures (anything not yet sent stays saved on this device)
+function refreshPage() {
+  if ($('#app').hasAttribute('data-dirty') && !confirm('You have changes on this page that aren\'t saved. Refresh anyway?')) return;
+  keepSession(); location.reload();
 }
 function paintSync() {
   var el = $('#sync'), n = S.queue.length, cls = '', txt;
@@ -92,7 +114,7 @@ function sync(manual) {
   if (S.syncing || !navigator.onLine) { if (manual && !navigator.onLine) toast('No internet here – everything is kept on this device'); return; }
   S.syncing = true; paintSync();
   var batch = S.queue.slice(0, 25);
-  if (batch.length) S.oc = {};
+  if (batch.length) { S.oc = {}; S.sent = true; }
   var req = batch.length
     ? fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ k: S.key, ops: batch }) })
     : fetch(API + '?a=data&k=' + encodeURIComponent(S.key));
@@ -111,15 +133,20 @@ function sync(manual) {
     paintSync();
     if (S.queue.length) return sync();
     if (manual) toast('Up to date');
-    refreshIfIdle();
+    // something was just saved: forget the office figures kept on this device so every page shows the new numbers
+    var justSaved = S.sent;
+    if (S.sent) { S.sent = false; S.ownAt = 0; S.mgrAt = 0; S.wedP = null; S.oc = {}; if (isOwner() && navigator.onLine) loadOwn(true).then(function () { refreshIfIdle(true); }); }
+    refreshIfIdle(justSaved);
   }).catch(function () { S.syncing = false; S.lastError = navigator.onLine ? 'No connection' : ''; paintSync(); });
 }
 // Redraw lists after a sync, but never while someone is typing into a form
-function refreshIfIdle() {
+// (pages that load their own figures from Google are only redrawn just after something has been saved)
+function refreshIfIdle(saved) {
   var a = document.activeElement;
   if (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
   var r = (location.hash || '#home').slice(1).split('/')[0];
-  if (['home', 'production', 'deliveries', 'packing', 'messages', 'office', 'records', 'who'].indexOf(r) >= 0 && !$('#app').hasAttribute('data-dirty')) route();
+  var list = ['home', 'production', 'deliveries', 'packing', 'messages', 'office', 'records', 'who'].concat(saved ? ['xmas', 'weddings', 'checks', 'shopsum', 'totals', 'jtodo', 'shoplist'] : []);
+  if (list.indexOf(r) >= 0 && !$('#app').hasAttribute('data-dirty')) route();
 }
 
 // Mirror of what the Google Sheet does, so the device is right even before syncing
@@ -146,6 +173,7 @@ function applyLocal(op, data) {
       break;
     case 'pest': data.pest = data.pest || []; upsertBy(data.pest, 'id', d); data.due = (data.due || []).filter(function (x) { return x.key !== 'pest'; }); break;
     case 'iceStock': data.iceStock = (data.iceStock || []).filter(function (x) { return x.id.indexOf(d.id + ':') !== 0; }).concat(d.counts.map(function (c) { return Object.assign({ id: d.id + ':' + c.flavour, date: d.date, by: d.by }, c); }));
+      d.counts.forEach(function (c) { if (c.isNew && (data.flavours || []).indexOf(c.flavour) < 0) (data.flavours = data.flavours || []).push(c.flavour); });
       data.due = (data.due || []).filter(function (x) { return x.key !== 'stock'; }); break;
     case 'ingStock': data.ingStock = (data.ingStock || []).filter(function (x) { return x.id.indexOf(d.id + ':') !== 0; }).concat(d.counts.filter(function (c) { return c.qty !== ''; }).map(function (c) { return { id: d.id + ':' + c.ingredient, date: d.date, ingredient: c.ingredient, qty: c.qty, unit: c.unit, packs: c.packs, packSize: c.packSize, packType: c.packType, by: d.by }; }));
       d.counts.forEach(function (c) { if (c.ingredient && !data.ingredients.some(function (i) { return i.name.toLowerCase() === c.ingredient.toLowerCase(); })) data.ingredients.push({ name: c.ingredient, unit: c.unit, track: true }); });
@@ -994,6 +1022,21 @@ ROUTES.stock = function (editDay) {
   $('#s_addnew').onclick = function () { $('#s_new').insertAdjacentHTML('beforeend', newBox()); var b = $$('#s_new .s_nf').pop(); b.querySelector('[data-nf=name]').focus(); };
   $('#s_new').addEventListener('click', function (e) { var d = e.target.closest('[data-nfdel]'); if (d) d.closest('.s_nf').remove(); });
   $('#s_new').addEventListener('input', function () { $('#app').setAttribute('data-dirty', '1'); });
+  // a flavour name that looks like one already known (on the list, off the list, or a Christmas flavour) – e.g. "Sticky Toffee" / "Sticky Toffee Pudding"
+  var lookAlike = function (name) {
+    var words = function (x) { return String(x).toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').split(' ').filter(function (w) { return w && w !== 'and' && w !== 'the'; }).map(function (w) { return w.replace(/s$/, ''); }); };
+    var all = flv.concat((D().flavourInfo || []).map(function (x) { return x.name; })).concat(((D().xmas || {}).flavours || []).map(function (x) { return x.flavour; }));
+    var a = words(name), best = null, bestScore = 0;
+    all.forEach(function (f) {
+      if (!f || String(f).toLowerCase() === name.toLowerCase()) return;
+      var b = words(f); if (!a.length || !b.length) return;
+      var common = a.filter(function (w) { return b.indexOf(w) >= 0; }).length;
+      var sub = common === Math.min(a.length, b.length); // every word of the shorter name is in the longer one
+      var score = sub && common >= 1 && (common >= 2 || Math.min(a.length, b.length) === 1) ? common / Math.max(a.length, b.length) + 1 : a.join('') === b.join('') ? 3 : 0;
+      if (score > bestScore) { bestScore = score; best = f; }
+    });
+    return best;
+  };
   // reads the new flavours; returns null (after a message) if something needs fixing
   var readNew = function () {
     var out = [], seen = {}, known = {}; flv.forEach(function (f) { known[String(f).trim().toLowerCase()] = f; });
@@ -1002,6 +1045,16 @@ ROUTES.stock = function (editDay) {
       var g = function (k) { return String(boxes[i].querySelector('[data-nf=' + k + ']').value).trim(); };
       var name = g('name').replace(/\s+/g, ' '), batch = g('batch'), bb = g('bb'), sm = g('small'), lg = g('large');
       if (!name && !batch && !bb && sm === '' && lg === '') continue;
+      if (name) {
+        // same name typed with different capitals → use the spelling already in use
+        var exact = flv.concat((D().flavourInfo || []).map(function (x) { return x.name; })).concat(((D().xmas || {}).flavours || []).map(function (x) { return x.flavour; })).find(function (f) { return f && String(f).toLowerCase() === name.toLowerCase(); });
+        if (exact) { name = exact; boxes[i].querySelector('[data-nf=name]').value = exact; }
+        var like = exact ? null : lookAlike(name);
+        if (like && confirm('Is "' + name + '" the same flavour as "' + like + '"?\n\nOK – yes, record it as ' + like + '\nCancel – no, it\'s a different flavour')) {
+          if (known[like.toLowerCase()]) { toast(like + ' is already on the list – count it above'); boxes[i].querySelector('[data-nf=name]').value = like; return null; }
+          name = like; boxes[i].querySelector('[data-nf=name]').value = like;
+        }
+      }
       var k = name.toLowerCase();
       if (!name) { toast('Type the name of the new flavour'); boxes[i].querySelector('[data-nf=name]').focus(); return null; }
       if (known[k]) { toast(known[k] + ' is already on the list – count it above'); boxes[i].querySelector('[data-nf=name]').focus(); return null; }
