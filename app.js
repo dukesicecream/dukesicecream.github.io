@@ -492,7 +492,7 @@ ROUTES.production = function () {
   if (S.user === manager() && S.wantPast && !mgrOK()) { S.wantPast = false; return mgrSignIn('production'); }
   var past = canPast() ? pastBatches().slice().sort(function (a, b) { return Number(b.no) - Number(a.no); }).filter(function (b) { return b.status !== 'Pasteurised'; }) : null;
   if (canPast() && !office() && !S.allB && navigator.onLine) loadPast().then(function (x) { if (x && (location.hash || '') === '#production') route(); });
-  render(back() + '<h1>Production</h1>' +
+  render(back() + '<h1>Production</h1>' + planCard() +
     '<div class="card"><a class="btn" href="#batch/new">+ Start a new batch</a><p class="muted">Next batch number: <b>' + esc(set('Next batch number')) + '</b></p></div>' +
     (open.length ? '<div class="card"><h2>Waiting to be tubbed</h2><div class="list">' + open.map(batchRow).join('') + '</div></div>' : '') +
     (todays.length ? '<div class="card"><h2>Today</h2><div class="list">' + todays.map(batchRow).join('') + '</div></div>' : '') +
@@ -500,6 +500,24 @@ ROUTES.production = function () {
       : S.user === manager() ? '<div class="card"><button class="btn soft" id="p_past">🔒 Show past batches</button></div>' : ''));
   if ($('#p_past')) $('#p_past').onclick = function () { S.wantPast = true; route(); };
 };
+// The batch plan Jonny last sent Paul (from the cream & milk order page): his notes first, then each batch and its ingredients.
+// Shown for a week after it was sent.
+function planCard() {
+  var cp = D().creamPlan, pl = cp && cp.plan;
+  if (!cp || !cp.paul || cp.paul < addDays(today(), -7) || !pl) return '';
+  var bs = pl.batches && pl.batches.length ? pl.batches : [{ mix: pl.mix, flavour: pl.flavour, lines: pl.lines || [] }];
+  var made = (D().batches || []).filter(function (r) { return r.date >= cp.paul; }).map(function (r) { return r.flavour; });
+  var amt = function (l) { var q = Number(l.qty) || 0, u = String(l.unit || ''); if (u === 'g' && q >= 1000) return r2(q / 1000, 3) + ' kg'; return r2(q, u === 'kg' ? 3 : 2) + ' ' + u; };
+  return '<div class="card" style="border:2px solid #1c2140"><h2 style="margin-top:0">📋 This week\'s batch plan</h2>' +
+    '<p class="muted small" style="margin-top:-6px">From ' + esc(owner()) + ' · sent ' + esc(nice(cp.paul)) + '</p>' +
+    (cp.notes ? '<div style="white-space:pre-wrap;background:#fff8e6;border:1px solid #f0dca8;border-radius:10px;padding:12px 14px;font-size:17px;line-height:1.5">' + esc(cp.notes) + '</div>' : '') +
+    bs.map(function (b, i) {
+      var k = made.indexOf(b.flavour), done = k >= 0; if (done) made.splice(k, 1);
+      return '<details style="margin-top:10px"' + (i === 0 && !cp.notes ? ' open' : '') + '><summary style="cursor:pointer;font-size:17px"><b>Batch ' + (i + 1) + ': ' + esc(b.mix) + ' L' + (b.flavour ? ' – ' + esc(b.flavour) : '') + '</b>' +
+        (done ? ' <span style="color:#2e7d32">✓ batch record started</span>' : '') + ' <span class="muted small">(ingredients)</span></summary>' +
+        '<table class="t" style="margin-top:6px"><tr><th>Ingredient</th><th>Amount</th></tr>' + (b.lines || []).map(function (l) { return '<tr><td>' + esc(l.ingredient) + (l.extra ? ' <i class="muted">(flavour)</i>' : '') + '</td><td>' + esc(amt(l)) + '</td></tr>'; }).join('') + '</table></details>';
+    }).join('') + '</div>';
+}
 // Tub counting rows on the batch record: "[ ] tubs high × [ ] stacks + [ ] odd = 123 big tubs"
 function tubRow(title, parts, totId, word) {
   return '<div style="margin:12px 0 4px"><b>' + esc(title) + '</b></div><div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px">' + parts.map(function (p) {
