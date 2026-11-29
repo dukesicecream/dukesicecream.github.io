@@ -936,15 +936,22 @@ ROUTES.deliveries = function () {
 };
 
 /* ---------- ice cream stock take ---------- */
-ROUTES.stock = function () {
+ROUTES.stock = function (editDay) {
   var per = setN('Small tubs per tray', 48), mine = isOwner(), t = today();
   if (mine && !S.own && navigator.onLine) loadOwn().then(function (x) { if (x && (location.hash || '').indexOf('#stock') === 0 && !$('#app').hasAttribute('data-dirty')) route(); });
   // Jonny sees the previous counts and the forecast; everyone else only sees what was entered today
   var hist = mine ? ((S.own && S.own.iceStock) || D().iceStock || []) : [];
-  var last = {}; hist.forEach(function (x) { if (x.date < t && (!last[x.flavour] || last[x.flavour].date <= x.date)) last[x.flavour] = x; });
+  // Jonny can open an earlier stock take (#stock/2026-11-28) and change it – saving replaces that count
+  var edit = mine && /^\d{4}-\d{2}-\d{2}$/.test(editDay || '') && editDay !== t ? editDay : '';
+  var day = edit || t, src = edit ? hist : (D().iceStock || []);
+  if (edit && !src.some(function (x) { return x.date === edit && x.id; })) {
+    return render(back('stock', 'Stock take') + '<h1>Ice cream stock take</h1><div class="card muted">' + (S.own || !navigator.onLine ? (navigator.onLine ? 'That stock take can\'t be found.' : 'Editing an earlier stock take needs the internet.') : 'Loading the stock take from ' + esc(nice(edit)) + '…') + '</div>');
+  }
+  var lastDay = hist.reduce(function (m, x) { return x.date && x.date < t && x.date > m ? x.date : m; }, '');
+  var last = {}; hist.forEach(function (x) { if (x.date < day && (!last[x.flavour] || last[x.flavour].date <= x.date)) last[x.flavour] = x; });
   var fc = {}; if (mine) ((S.own && S.own.insights && S.own.insights.flavours) || (D().insights && D().insights.flavours) || []).forEach(function (f) { fc[f.flavour] = f; });
-  var todays = {}; (D().iceStock || []).forEach(function (x) { if (x.date === t) todays[x.flavour] = x; });
-  var todayId = ((D().iceStock || []).filter(function (x) { return x.date === t && x.id; }).map(function (x) { return String(x.id).split(':')[0]; }).pop()) || '';
+  var todays = {}; src.forEach(function (x) { if (x.date === day) todays[x.flavour] = x; });
+  var todayId = (src.filter(function (x) { return x.date === day && x.id; }).map(function (x) { return String(x.id).split(':')[0]; }).pop()) || '';
   var wk = function (w) { return w == null ? '–' : w <= 3 ? '<b style="color:#b3261e">' + w + '</b>' : w; };
   var cv = function (f, k) { var c = todays[f] || {}; return c[k] == null ? '' : c[k]; };
   // small tubs: trays only (half a tray = 0.5). Any loose tubs from an earlier count today are folded into the trays.
@@ -952,12 +959,16 @@ ROUTES.stock = function () {
   var inpF = function (f, k, v, mode) { return '<input data-ff="' + esc(f) + '" data-k="' + k + '" inputmode="' + (mode || 'numeric') + '" style="width:80px" value="' + esc(v) + '">'; };
   // a total typed instead of stacks × high is saved as the big tub count on its own
   var totVal = function (f) { return cv(f, 'stacks') === '' && cv(f, 'height') === '' && cv(f, 'lextra') !== '' ? cv(f, 'lextra') : ''; };
-  var flv = D().flavours || [];
-  render(back() + '<h1>Ice cream stock take</h1>' +
+  // flavours already in this count stay on the page, even if they've since come off the flavour list (so saving again doesn't lose them)
+  var flv = (D().flavours || []).slice(); Object.keys(todays).forEach(function (f) { if (flv.indexOf(f) < 0) flv.push(f); });
+  var byWho = todayId ? (src.find(function (x) { return x.date === day; }) || {}).by : null;
+  render(back() + '<h1>Ice cream stock take' + (edit ? ' – ' + esc(nice(edit)) : '') + '</h1>' +
+    (edit ? '<div class="due" style="background:#e8f0fe;border-color:#9bb5e6;color:#1c2140"><span>✏️</span><span><b>Editing the stock take from ' + esc(nice(edit)) + '.</b> Change anything and press Save – it replaces that count. <a href="#stock">Back to today\'s count</a></span></div>'
+      : (mine && lastDay ? '<p class="noprint"><a class="btn soft sm" href="#stock/' + esc(lastDay) + '">✏️ Edit the last stock take (' + esc(nice(lastDay)) + ')</a></p>' : '')) +
     '<p class="muted">Small tubs: count the full trays of ' + per + ' (half a tray is 0.5, e.g. 4.5). Big tubs: how many stacks × how many tubs high – or just type the total number of big tubs. Napolis: just count them. Anything not counted is highlighted – you can still save.</p>' +
-    (todayId ? '<div class="hint">Today\'s count is filled in below – change anything and save again.</div>' : '') +
+    (todayId && !edit ? '<div class="hint">Today\'s count is filled in below – change anything and save again.</div>' : '') +
     '<div id="s_miss"></div>' +
-    '<div class="card"><div class="grid2">' + field('Date', inp('s_date', t, 'date', mine ? '' : ' readonly')) + field('Counted by', staffSel('s_by', todayId ? ((D().iceStock || []).find(function (x) { return x.date === t; }) || {}).by : null)) + '</div></div>' +
+    '<div class="card"><div class="grid2">' + field('Date', inp('s_date', day, 'date', mine && !edit ? '' : ' readonly')) + field('Counted by', staffSel('s_by', byWho)) + '</div></div>' +
     '<div class="card"><h2>Small tubs</h2><table class="t"><tr><th>Flavour</th><th>Trays</th><th>Small tubs</th>' + (mine ? '<th class="noprint">Last count</th><th class="noprint">Weeks left</th>' : '') + '</tr>' +
     flv.map(function (f) { var l = last[f], x = fc[f];
       return '<tr data-f="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'trays', trayVal(f), 'decimal') + '</td><td class="stat" data-t="small" style="font-size:20px">–</td>' +
@@ -1037,7 +1048,8 @@ ROUTES.stock = function () {
     if (!counted.length) return toast('Nothing counted yet');
     counted.forEach(function (r) { delete r.any; });
     var by = val('s_by') || S.user, skipped = rows.length - (counted.length - extra.length);
-    record('iceStock', { id: val('s_date') === t && todayId ? todayId : uid(), date: val('s_date'), by: by, counts: counted }, 'Stock take saved' + (skipped ? ' – ' + skipped + ' flavour' + (skipped > 1 ? 's' : '') + ' not counted' : ''));
+    record('iceStock', { id: val('s_date') === day && todayId ? todayId : uid(), date: val('s_date'), by: by, counts: counted }, (edit ? 'Stock take for ' + nice(edit) + ' updated' : 'Stock take saved') + (skipped ? ' – ' + skipped + ' flavour' + (skipped > 1 ? 's' : '') + ' not counted' : ''));
+    if (edit) S.own = null; // fetch the corrected figures next time
     $('#app').removeAttribute('data-dirty'); location.hash = 'home';
   };
 };
