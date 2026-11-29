@@ -2252,11 +2252,39 @@ function xmasColHtml(x) {
   return x.collected ? '<button type="button" class="btn soft sm" data-uncol="' + esc(x.id) + '" style="color:#2e7d32;font-weight:700" title="Tap to undo">✓ Collected</button>'
     : '<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" data-col="' + esc(x.id) + '" style="width:26px;height:26px"> <span class="small">Tick when collected</span></label>';
 }
+// beside a changed order: money still to take (everyone sees it, so whoever hands the order over can take it)
+function xmasExtraHtml(x, mine) {
+  var st = String(x.extraStatus || ''), due = Number(x.extraDue) || 0, box = function (bg, bd, col, html) { return '<div style="margin-top:6px;padding:6px 10px;background:' + bg + ';border:1px solid ' + bd + ';border-radius:8px;color:' + col + ';font-weight:700">' + html + '</div>'; };
+  var hist = mine && x.changes ? '<details class="small noprint" style="margin-top:4px"><summary class="muted">Changed ' + x.changes.split('\n').length + '×</summary><div style="white-space:pre-wrap" class="muted">' + esc(x.changes) + '</div></details>' : '';
+  if (st === 'Pay on collection' && due) return box('#fdecea', '#e8a9a3', '#b3262e', '💷 ' + gbp(due) + ' to pay on collection') + hist;
+  if (st === 'Payment link sent' && due) return box('#fff4d6', '#f0d68a', '#8a5a00', '🔗 ' + gbp(due) + ' extra – card link sent, not paid yet' + (mine ? '' : '<br><span style="font-weight:normal">If it\'s still unpaid, take ' + gbp(due) + ' on collection</span>')) +
+    (mine && x.extraLink ? '<div class="small noprint" style="margin-top:2px"><a href="' + esc(x.extraLink) + '" target="_blank">Payment link ↗</a></div>' : '') + hist;
+  if (/^Extra .* paid$/.test(st)) return '<div class="small" style="margin-top:6px;color:#2e7d32;font-weight:700">✓ ' + esc(st) + '</div>' + hist;
+  if (st === 'No extra charge') return '<div class="small muted" style="margin-top:6px">Changed – no extra charge</div>' + hist;
+  if (/^Owed back/.test(st) && mine) return box('#fff4d6', '#f0d68a', '#8a5a00', 'Changed – ' + esc(st.replace('Owed back ', '')) + ' less than paid <span style="font-weight:normal">(refund it in Stripe if needed)</span>') + hist;
+  return hist;
+}
+// Jonny changes an order: every Christmas flavour with how many tubs, the new total against what's been paid, and how to take any extra
+function xmasEditor(x, r) {
+  var s = r.settings || {}, fls = (r.flavours || []).slice().sort(function (a, b) { return (b.festive ? 1 : 0) - (a.festive ? 1 : 0); });
+  var have = {}; String(x.items).split('\n').forEach(function (l) { var m = l.match(/^(\d+)\s*×\s*(.+)$/); if (m) have[m[2].trim()] = (have[m[2].trim()] || 0) + Number(m[1]); });
+  Object.keys(have).forEach(function (f) { if (!fls.some(function (q) { return q.name === f; })) fls.push({ name: f, on: false }); });
+  return '<div style="background:#f7f4ee;border:1px solid #e6dfd0;border-radius:12px;padding:12px 14px;margin-top:4px"><b>Change order ' + esc(x.no) + '</b>' +
+    '<p class="small muted" style="margin:4px 0 8px">Change the numbers – 0 takes a flavour out. Flavours hidden from the order page can still be added here.</p>' +
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px 18px">' + fls.map(function (f) {
+      var pr = f.festive ? (Number(f.price) || Number(s.dukesmasPrice) || Number(s.price) || 7) : (Number(s.price) || 7);
+      return '<label style="display:flex;align-items:center;gap:8px"><input type="number" min="0" step="1" inputmode="numeric" data-eq="' + esc(f.name) + '" data-ep="' + pr + '" value="' + (have[f.name] || '') + '" placeholder="0" style="width:70px">' +
+        '<span>' + esc(f.name) + ' <span class="small muted">' + gbp(pr) + (f.on ? '' : ' · not on the page') + '</span></span></label>';
+    }).join('') + '</div><div data-esum style="margin-top:10px"></div>' +
+    '<div data-epay style="margin-top:6px"></div>' +
+    '<label class="tick" style="margin-top:8px"><input type="checkbox" data-email checked> Email ' + esc(x.name.split(' ')[0]) + ' the updated order</label>' +
+    '<div style="margin-top:10px;display:flex;gap:8px"><button type="button" class="btn sm" data-esave>Save change</button><button type="button" class="btn soft sm" data-ecancel>Cancel</button></div></div>';
+}
 function drawXmas(r, mine) {
   var o = r.orders || [], live = o.filter(function (x) { return x.paid || !mine; });
   var paid = o.filter(function (x) { return x.paid; }), byF = {}, tubs = 0;
   paid.forEach(function (x) { tubs += x.tubs; x.items.split('\n').forEach(function (l) { var m = l.match(/^(\d+)\s*×\s*(.+)$/); if (m) byF[m[2]] = (byF[m[2]] || 0) + Number(m[1]); }); });
-  var money = mine ? paid.reduce(function (t, x) { return t + Number(x.total || 0); }, 0) : 0;
+  var money = mine ? paid.reduce(function (t, x) { return t + Number(x.paidSoFar != null ? x.paidSoFar : x.total || 0); }, 0) : 0; // money actually taken
   // one order: customer on the left, each flavour on its own line with the number set off to the side, then collected
   var row = function (x) {
     var lines = String(x.items).split('\n').filter(Boolean).map(function (l) { var m = l.match(/^(\d+)\s*×\s*(.+)$/);
@@ -2264,8 +2292,9 @@ function drawXmas(r, mine) {
     return '<div class="xo' + (x.collected ? ' xcol' : '') + '" data-oid="' + esc(x.id) + '" data-q="' + esc((x.no + ' ' + x.name + ' ' + x.phone).toLowerCase()) + '" style="display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start;padding:14px 2px;border-bottom:1px solid #ece6da;break-inside:avoid">' +
       '<div style="flex:1 1 200px;min-width:180px"><b style="font-size:17px">' + esc(x.name) + '</b><br><span class="small muted">' + esc(x.no) + ' · ' + esc(short(x.date)) + '</span><br><a href="tel:' + esc(x.phone.replace(/[^\d+]/g, '')) + '">' + esc(x.phone) + '</a>' +
         (mine ? '<br><span class="small">' + esc(x.email) + '</span>' : '') + (x.notes ? '<br><i class="small">' + esc(x.notes) + '</i>' : '') + '</div>' +
-      '<div style="flex:2 1 260px;min-width:220px">' + lines + '<div class="small muted" style="margin-top:4px">' + x.tubs + ' tub' + (x.tubs === 1 ? '' : 's') + (mine && x.total !== undefined ? ' · <b>' + gbp(x.total) + '</b>' : '') + '</div></div>' +
-      '<div style="flex:0 0 150px" data-colbox="' + esc(x.id) + '">' + xmasColHtml(x) + '</div></div>';
+      '<div style="flex:2 1 260px;min-width:220px">' + lines + '<div class="small muted" style="margin-top:4px">' + x.tubs + ' tub' + (x.tubs === 1 ? '' : 's') + (mine && x.total !== undefined ? ' · <b>' + gbp(x.total) + '</b>' : '') + '</div>' + xmasExtraHtml(x, mine) +
+        (mine && x.paid ? '<button type="button" class="btn soft sm noprint" style="margin-top:6px" data-edit="' + esc(x.id) + '">✏️ Change order</button>' : '') + '</div>' +
+      '<div style="flex:0 0 150px" data-colbox="' + esc(x.id) + '">' + xmasColHtml(x) + '</div><div class="noprint" style="flex:1 1 100%" data-edbox="' + esc(x.id) + '"></div></div>';
   };
   var s = r.settings || {}, sold = { paid: r.sold || {}, held: r.held || {} };
   var setup = !mine ? '' : '<div class="card noprint"><h2>Order page</h2>' +
@@ -2335,10 +2364,10 @@ function drawXmas(r, mine) {
   // spreadsheet of every order – one column per flavour, opens in Excel or Google Sheets
   $('#x_dl').onclick = function () {
     var fl = Object.keys(byF), q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var head = ['Order no', 'Ordered', 'Name', 'Phone'].concat(mine ? ['Email'] : []).concat(fl).concat(['Tubs']).concat(mine ? ['Paid £'] : []).concat(['Notes', 'Collected']);
+    var head = ['Order no', 'Ordered', 'Name', 'Phone'].concat(mine ? ['Email'] : []).concat(fl).concat(['Tubs']).concat(mine ? ['Paid £'] : []).concat(['Still to pay £', 'Notes', 'Collected']);
     var lines = [head].concat(o.map(function (x) {
       var n = {}; String(x.items).split('\n').forEach(function (l) { var m = l.match(/^(\d+)\s*×\s*(.+)$/); if (m) n[m[2]] = (n[m[2]] || 0) + Number(m[1]); });
-      return [x.no, x.date, x.name, x.phone].concat(mine ? [x.email] : []).concat(fl.map(function (f) { return n[f] || ''; })).concat([x.tubs]).concat(mine ? [x.total !== undefined ? Number(x.total).toFixed(2) : ''] : []).concat([x.notes, x.collected ? 'Yes' : '']);
+      return [x.no, x.date, x.name, x.phone].concat(mine ? [x.email] : []).concat(fl.map(function (f) { return n[f] || ''; })).concat([x.tubs]).concat(mine ? [x.paidSoFar != null ? Number(x.paidSoFar).toFixed(2) : x.total !== undefined ? Number(x.total).toFixed(2) : ''] : []).concat([x.extraDue ? Number(x.extraDue).toFixed(2) : '', x.notes, x.collected ? 'Yes' : '']);
     })).map(function (r) { return r.map(q).join(','); }).join('\r\n');
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + lines], { type: 'text/csv;charset=utf-8' }));
     a.download = 'Dukes Christmas orders ' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click();
@@ -2350,6 +2379,39 @@ function drawXmas(r, mine) {
   };
   wireCol();
   if (!mine) return;
+  // ✏️ Change order
+  $$('[data-edit]').forEach(function (b) { b.onclick = function () {
+    var id = b.dataset.edit, x = o.find(function (q) { return q.id === id; }), box = document.querySelector('[data-edbox="' + id + '"]');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    box.innerHTML = xmasEditor(x, r);
+    var paidSoFar = Number(x.paidSoFar != null ? x.paidSoFar : x.total) || 0, pay = 'link';
+    var read = function () { var it = {}, tot = 0, tubs = 0; box.querySelectorAll('[data-eq]').forEach(function (i) { var q = Math.max(0, Math.floor(Number(i.value) || 0)); if (q) { it[i.dataset.eq] = q; tot += q * Number(i.dataset.ep); tubs += q; } }); return { items: it, total: Math.round(tot * 100) / 100, tubs: tubs }; };
+    var sum = function () {
+      var v = read(), diff = Math.round((v.total - paidSoFar) * 100) / 100;
+      box.querySelector('[data-esum]').innerHTML = '<b>' + v.tubs + ' tub' + (v.tubs === 1 ? '' : 's') + ' · new total ' + gbp(v.total) + '</b> <span class="muted">· paid so far ' + gbp(paidSoFar) + '</span>' +
+        (diff > 0 ? ' · <b style="color:#b3262e">' + gbp(diff) + ' more to pay</b>' : diff < 0 ? ' · <b style="color:#8a5a00">' + gbp(-diff) + ' less than paid</b>' : ' · <span style="color:#2e7d32">same price</span>');
+      var pb = box.querySelector('[data-epay]');
+      pb.innerHTML = diff > 0 ? '<div><b>How will they pay the ' + gbp(diff) + '?</b></div>' + [['link', '🔗 Send them a card payment link'], ['collection', '💷 Pay the extra on collection'], ['none', 'No extra payment']].map(function (o2) {
+          return '<label style="display:block;margin:3px 0"><input type="radio" name="epay_' + esc(id) + '" value="' + o2[0] + '"' + (pay === o2[0] ? ' checked' : '') + '> ' + o2[1] + '</label>'; }).join('')
+        : diff < 0 ? '<p class="small muted">No refund is made automatically – if you want to give the ' + gbp(-diff) + ' back, refund it in Stripe.</p>' : '';
+      pb.querySelectorAll('input[type=radio]').forEach(function (rd) { rd.onchange = function () { pay = rd.value; }; });
+    };
+    box.querySelectorAll('[data-eq]').forEach(function (i) { i.oninput = sum; }); sum();
+    box.querySelector('[data-ecancel]').onclick = function () { box.innerHTML = ''; };
+    box.querySelector('[data-esave]').onclick = function () {
+      var v = read(), diff = Math.round((v.total - paidSoFar) * 100) / 100, em = box.querySelector('[data-email]').checked;
+      if (!v.tubs) return toast('The order needs at least one tub');
+      var msg = 'Save the change to ' + x.name + '\'s order?\n\n' + Object.keys(v.items).map(function (f) { return v.items[f] + ' × ' + f; }).join('\n') + '\n\n' +
+        (diff > 0 ? (pay === 'link' ? 'A card payment link for ' + gbp(diff) + ' will be emailed.' : pay === 'collection' ? gbp(diff) + ' to pay on collection.' : 'No extra charge.') + '\n' : '') + (em ? 'They\'ll be emailed the updated order.' : 'No email will be sent.');
+      if (!confirm(msg)) return;
+      var btn = this; btn.disabled = true;
+      ownerCall({ op: 'xmasEdit', d: { id: id, items: v.items, pay: pay, email: em } }).then(function (res) {
+        if (!res.ok) { btn.disabled = false; return toast(res.error || 'Not saved'); }
+        toast('Order changed' + (res.emailed ? ' – customer emailed' : ''));
+        return ownerCall({ op: 'xmas' }).then(function (x2) { if (x2.ok && location.hash === '#xmas') drawXmas(x2, true); });
+      }).catch(function () { btn.disabled = false; toast('No connection – not saved'); });
+    };
+  }; });
   $('#x_ref').onclick = function () { this.disabled = true; ownerCall({ op: 'xmasRefresh' }).then(function (x) { if (x.ok) drawXmas(x, true); }); };
   $('#x_copy').onclick = function () { navigator.clipboard && navigator.clipboard.writeText(r.page).then(function () { toast('Link copied'); }); };
   $('#x_addfl').onclick = function () { $('#x_fl').insertAdjacentHTML('beforeend', xmasFlRow({ name: '', on: true })); };
