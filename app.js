@@ -157,7 +157,17 @@ function applyLocal(op, data) {
   switch (op.type) {
     case 'batch': {
       data.batches = data.batches || [];
-      upsertBy(data.batches, 'no', { no: String(d.no), flavour: d.flavour, date: d.date, mix: d.mix, start: d.start, temp: d.temp, hold: d.hold, cool: d.cool, end: d.end, bb: d.bb, pby: d.pby, tub: d.tub, large: d.large, small: d.small, napolis: d.napolis, tc: d.tc, sw: d.sw, lw: d.lw, label: d.label ? 'Yes' : '', tby: d.tby, comments: d.comments, status: d.status || (d.tub ? 'Tubbed' : 'Pasteurised'), lines: d.lines });
+      var key = String(d.id || d.no), rec = { id: key, no: String(d.no), flavour: d.flavour, date: d.date, mix: d.mix, start: d.start, temp: d.temp, hold: d.hold, cool: d.cool, end: d.end, bb: d.bb, pby: d.pby, tub: d.tub, large: d.large, small: d.small, napolis: d.napolis, tc: d.tc, sw: d.sw, lw: d.lw, label: d.label ? 'Yes' : '', tby: d.tby, comments: d.comments, status: d.status || (d.tub ? 'Tubbed' : 'Pasteurised'), lines: d.lines, others: d.others || [], upd: new Date().toISOString() };
+      // one production run under a shared batch number: the count typed is for the whole run, shared out by mix
+      var mates = d.runTubs ? data.batches.filter(function (x) { return String(x.no).trim() === String(d.no).trim() && bid(x) !== key; }) : [];
+      if (mates.length) {
+        var mixes = mates.map(function (m) { return Number(m.mix) || 0; }).concat([Number(d.mix) || 0]), k = mates.length;
+        var sL = splitByMix(d.large, mixes), sS = splitByMix(d.small, mixes), sN = splitByMix(d.napolis, mixes);
+        mates.forEach(function (m, j) { m.large = sL[j]; m.small = sS[j]; m.napolis = sN[j]; m.tub = d.tub; m.tby = d.tby; m.tc = null; m.others = []; if (m.status !== 'Finished' && d.tub) m.status = 'Tubbed'; });
+        rec.large = sL[k]; rec.small = sS[k]; rec.napolis = sN[k];
+      }
+      var bi = data.batches.findIndex(function (x) { return bid(x) === key; });
+      if (bi >= 0) data.batches[bi] = Object.assign({}, data.batches[bi], rec); else data.batches.push(rec);
       var n = parseInt(d.no, 10); if (n && n >= Number(data.settings['Next batch number'] || 0)) data.settings['Next batch number'] = n + 1;
       if (d.flavour && (data.flavours || []).indexOf(d.flavour) < 0) (data.flavours = data.flavours || []).push(d.flavour);
       break;
@@ -387,10 +397,22 @@ function loadPast() {
   return p.then(function (r) { if (r.ok) { S.allB = r.batches; S.allBAt = Date.now(); S.allBFor = S.user; } return S.allB; }).catch(function () { return null; });
 }
 // Overrun for a batch (Jonny only): from the tubs made, and from tub weights
+// a batch record's own ID (older records use their batch number)
+function bid(b) { return String((b && (b.id || b.no)) || ''); }
+// every batch this device knows about (recent ones, plus the full list when it's been loaded), each once
+function allBatches() { var seen = {}, out = []; (D().batches || []).concat(pastBatches() || []).forEach(function (b) { var k = bid(b); if (!seen[k]) { seen[k] = 1; out.push(b); } }); return out; }
+// the other records sharing a batch number – one production run, e.g. two 204 L pasteurisations mixed together
+function runMates(no, id) { no = String(no || '').trim(); return no ? allBatches().filter(function (b) { return String(b.no).trim() === no && bid(b) !== String(id); }) : []; }
+// shares a run's tub count out between its records by mix (the last gets what's left after rounding)
+function splitByMix(v, mixes) {
+  if (v === '' || v == null) return mixes.map(function () { return ''; });
+  v = Number(v) || 0; var tot = mixes.reduce(function (t, m) { return t + (Number(m) || 0); }, 0), left = v;
+  return mixes.map(function (m, i) { if (i === mixes.length - 1) return left; var x = Math.round(v * (tot ? (Number(m) || 0) / tot : 1 / mixes.length)); left -= x; return x; });
+}
 function overrun(b) {
   var SL = setN('Small tub ml', 150) / 1000, LL = setN('Large tub ml', 500) / 1000, NL = setN('Napoli litres', 5), dens = setN('Mix weight per litre (kg)', 1.1), o = {};
   var has = function (v) { return v !== '' && v != null; }, mix = Number(b.mix) || 0;
-  if (mix && (has(b.small) || has(b.large))) { var ic = (Number(b.small) || 0) * SL + (Number(b.large) || 0) * LL + (Number(b.napolis) || 0) * NL; if (ic) o.yield = Math.round((ic - mix) / mix * 100); }
+  if (mix && (has(b.small) || has(b.large))) { var ic = (Number(b.small) || 0) * SL + (Number(b.large) || 0) * LL + (Number(b.napolis) || 0) * NL + (b.others || []).reduce(function (t, x) { return t + (Number(x.small) || 0) * SL + (Number(x.large) || 0) * LL + (Number(x.napolis) || 0) * NL; }, 0); if (ic) o.yield = Math.round((ic - mix) / mix * 100); }
   var ws = [], net = function (g, k) { return has(g) && Number(g) > 0 ? Number(g) - (Number(set(k)) || 0) : 0; };
   var ns = net(b.sw, 'Empty small tub weight (g)'), nl = net(b.lw, 'Empty large tub weight (g)');
   if (ns > 0) ws.push((dens * SL * 1000 - ns) / ns * 100); if (nl > 0) ws.push((dens * LL * 1000 - nl) / nl * 100);
@@ -537,37 +559,54 @@ function tubDetail() { var o = {}; [['sTrays', 'b_strays'], ['sLoose', 'b_sloose
 function showTubs() { [['s', 'b_stot'], ['l', 'b_ltot'], ['n', 'b_ntot']].forEach(function (p) { var t = tubTot(p[0]); $('#' + p[1]).textContent = t === '' ? '–' : t; }); }
 function batchRow(b) {
   var st = b.status === 'Pasteurised' ? '<span class="pill warn">To tub</span>' : b.status === 'Finished' ? '<span class="pill">Sold out</span>' : '<span class="pill ok">' + esc(b.status || 'Tubbed') + '</span>';
-  return '<a class="row" href="#batch/' + encodeURIComponent(b.no) + '"><span><b>' + esc(b.no) + '</b> · ' + esc(b.flavour) + '<br><span class="muted">' + esc(nice(b.date)) +
+  var mates = runMates(b.no, bid(b));
+  return '<a class="row" href="#batch/' + encodeURIComponent(bid(b)) + '"><span><b>' + esc(b.no) + '</b> · ' + esc(b.flavour) + (b.mix ? ' <span class="muted small">' + esc(b.mix) + ' L</span>' : '') + (mates.length ? ' <span class="pill">shared batch no. (' + (mates.length + 1) + ' pasteurisations)</span>' : '') + '<br><span class="muted">' + esc(nice(b.date)) +
     (b.small || b.large || b.napolis ? ' · ' + (b.small || 0) + ' small, ' + (b.large || 0) + ' big' + (b.napolis ? ', ' + b.napolis + ' Napolis' : '') : '') + '</span></span>' + st + '</a>';
 }
 
 ROUTES.batch = function (no) {
   var isNew = no === 'new';
-  var b = isNew ? null : ((canPast() && pastBatches().find(function (x) { return String(x.no) === String(no); })) || (D().batches || []).find(function (x) { return String(x.no) === String(no); }));
+  // opened by its record ID (older links: by batch number)
+  var b = isNew ? null : (allBatches().find(function (x) { return bid(x) === String(no); }) || allBatches().find(function (x) { return String(x.no) === String(no); }));
   if (!isNew && !b) return render(back('production', 'Production') + '<div class="card">Batch not found.</div>');
   if (b && b.trimmed) return render(back('production', 'Production') + '<h1>Batch ' + esc(b.no) + '</h1><div class="card"><p><b>' + esc(b.flavour) + '</b> · made ' + esc(nice(b.date)) + (b.tub ? ' · tubbed ' + esc(nice(b.tub)) : '') + '</p><p class="muted">This batch is more than 2 weeks old, so its full record is kept on the office computer and in the Google Sheet, not on this device.</p></div>');
-  var draft = S.drafts['batch:' + no];
+  var draft = S.drafts['batch:' + no], staleDraft = false;
+  // a half-finished copy kept on this tablet is only used if nothing newer has been saved since (from here or another tablet)
+  if (draft && b && b.upd && !(draft._at && draft._at >= Date.parse(b.upd))) { staleDraft = true; draft = null; dropDraft('batch:' + no); }
   var plan = D().creamPlan, planMix = plan && plan.week && plan.week >= addDays(monday(today()), -7) ? plan.mix : '';
   var planFl = planMix && plan.plan && plan.plan.flavour && (D().flavours || []).indexOf(plan.plan.flavour) >= 0 ? plan.plan.flavour : '';
   // a week with several batches: fill in the first one that hasn't got a batch record yet
   var pbs = planMix && plan.plan && plan.plan.batches && plan.plan.batches.length > 1 ? plan.plan.batches : null;
   if (pbs) { var pb = pbs.find(function (q) { return !(D().batches || []).some(function (r) { return r.date >= plan.week && r.flavour === q.flavour; }); }) || pbs[0];
     planMix = pb.mix; planFl = (D().flavours || []).indexOf(pb.flavour) >= 0 ? pb.flavour : ''; }
-  var x = draft || b || { no: String(set('Next batch number') || ''), flavour: planFl, date: today(), mix: planMix || setN('Base mix litres', 58), start: '', temp: '', hold: '', cool: '', end: '', bb: '', pby: S.user, tub: '', large: '', small: '', label: '', tby: '', comments: '', lines: null };
+  var x = draft || b || { id: 'B' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), no: String(set('Next batch number') || ''), flavour: planFl, date: today(), mix: planMix || setN('Base mix litres', 58), start: '', temp: '', hold: '', cool: '', end: '', bb: '', pby: S.user, tub: '', large: '', small: '', label: '', tby: '', comments: '', lines: null };
+  var myId = isNew ? (x.id || 'B' + Date.now().toString(36)) : bid(b);
+  // a shared batch number (one production run): the tub count shown and typed is for the whole run
+  var mates = runMates(x.no, myId), run = [x].concat(mates), runMix = run.reduce(function (t, r) { return t + (Number(r.mix) || 0); }, 0);
+  var hasCount = function (r) { return [r.large, r.small, r.napolis].some(function (v) { return v !== '' && v != null; }); };
+  var counted = run.filter(hasCount), dupCount = false;
+  var others = (x.others && x.others.length ? x.others : ((mates.find(function (m) { return m.others && m.others.length; }) || {}).others || [])).map(function (o) { return Object.assign({}, o); });
+  if (mates.length && counted.length) {
+    var sum = function (k) { var vs = run.map(function (r) { return r[k]; }).filter(function (v) { return v !== '' && v != null; }); return vs.length ? vs.reduce(function (t, v) { return t + Number(v); }, 0) : ''; };
+    dupCount = counted.length > 1 && counted.every(function (r) { return String(r.large) === String(counted[0].large) && String(r.small) === String(counted[0].small); }) && (Number(counted[0].large) || Number(counted[0].small));
+    if (!draft) { var one = counted.length === 1 ? counted[0] : null;
+      x = Object.assign({}, x, { large: sum('large'), small: sum('small'), napolis: sum('napolis'), tc: one && one.tc ? one.tc : null, tub: x.tub || (counted[0] || {}).tub || '', tby: x.tby || (counted[0] || {}).tby || '' }); }
+  }
   var lines = (x.lines && x.lines.length) ? x.lines.map(function (l) { return Object.assign({}, l); }) : recipeLines(x.flavour, x.mix);
   // tub counts: stored as how they were counted; older records only have the totals
   var tc = x.tc || { sLoose: x.small === '' || x.small == null ? '' : x.small, lOdd: x.large === '' || x.large == null ? '' : x.large, nOdd: x.napolis === '' || x.napolis == null ? '' : x.napolis };
-  var calcAll = isOwner() ? ((S.own && S.own.calc) || D().calc || {}) : {}, cb = calcAll[String(x.no)];
+  var calcAll = isOwner() ? ((S.own && S.own.calc) || D().calc || {}) : {}, cb = calcAll[myId] || calcAll[String(x.no)];
   var calcLine = !isOwner() || isNew ? '' : '<div class="hint" style="margin-top:10px">🧮 <b>Calculated from the stock takes:</b> ' + (cb ? '≈ ' + cb.S + ' small, ≈ ' + cb.L + ' big tubs <span class="muted small">(' + (cb.sure === 'good' ? 'good estimate' : 'rough – needs more weeks of counts') + ')</span>' : (x.tub ? 'worked out after the next Saturday stock take' : 'once it\'s tubbed and the next stock take is in')) +
     '<br><span class="small muted">If the counted numbers above are left empty, the calculated figure is used for stock and packaging. Only you see this.</span></div>';
-  if (isOwner() && !S.own && navigator.onLine && !isNew) loadOwn().then(function (o) { if (o && o.calc && o.calc[String(x.no)] && (location.hash || '').indexOf('#batch/') === 0 && !$('#app').hasAttribute('data-dirty')) route(); });
+  if (isOwner() && !S.own && navigator.onLine && !isNew) loadOwn().then(function (o) { if (o && o.calc && (o.calc[myId] || o.calc[String(x.no)]) && (location.hash || '').indexOf('#batch/') === 0 && !$('#app').hasAttribute('data-dirty')) route(); });
   var dl = {};
   render(back('production', 'Production') + '<h1>' + (isNew ? 'New batch' : 'Batch ' + esc(x.no)) + '</h1>' +
     (draft ? '<div class="hint noprint">Carrying on from where this was left. <a href="#" id="discard">Start again</a></div>' : '') +
+    (staleDraft ? '<div class="hint noprint">This batch has been saved since it was last open on this tablet, so the latest saved copy is shown.</div>' : '') +
     (isNew && !draft && planMix ? '<div class="hint noprint">Filled in from this week\'s batch plan (' + esc(planMix) + ' L' + (planFl ? ', ' + esc(planFl) : '') + '). Ingredient batch numbers come from the deliveries – check them and fill in the pasteurisation.</div>' : '') +
     '<div class="card"><div class="grid2">' +
     field('Flavour', sel('b_flavour', (D().flavours || []).concat(x.flavour && (D().flavours || []).indexOf(x.flavour) < 0 ? [x.flavour] : []).concat([{ v: '__other', t: 'Other – new / limited edition…' }]), x.flavour, 'Choose a flavour…')) +
-    field('Batch number', inp('b_no', x.no, 'text', isNew ? '' : ' readonly')) +
+    field('Batch number', inp('b_no', x.no, 'text')) +
     field('Date produced', inp('b_date', x.date, 'date')) +
     field('Mix made (litres)', inp('b_mix', x.mix, 'number')) + '</div></div>' +
     '<div id="b_rcard">' + recipeCard(x.flavour, x.mix) + '</div>' +
@@ -583,14 +622,19 @@ ROUTES.batch = function (no) {
     field('Pasteurised by', staffSel('b_pby', x.pby)) + '</div>' +
     '<div id="b_check"></div>' +
     field('Best before (1 year less a day)', inp('b_bb', x.bb || bestBefore(x.date), 'date')) + '</div>' +
-    '<div class="card"><h2>Tubbing</h2><p class="muted small">Count the same way as the stock take. Leave it empty if the tubs weren\'t counted.</p><div class="grid2">' +
+    '<div class="card"><h2>Tubbing</h2><p class="muted small">Count the same way as the stock take. Leave it empty if the tubs weren\'t counted.</p>' +
+    (mates.length ? '<div class="hint" style="margin-bottom:10px">🔗 <b>Batch ' + esc(x.no) + ' is one production run from ' + run.length + ' pasteurisations</b> (' + run.map(function (r) { return esc(r.mix) + ' L'; }).join(' + ') + ' = ' + runMix + ' L). Enter the tubs for the <b>whole run</b> here – they\'re shared between them by mix, so they\'re only counted once.</div>' : '') +
+    (dupCount ? '<div class="check bad" style="margin-bottom:10px">⚠ Each pasteurisation has the same count (' + esc(counted[0].large || 0) + ' big, ' + esc(counted[0].small || 0) + ' small), so it was probably entered twice. The totals below add them together – if that count was for the whole run, change it back to ' + esc(counted[0].large || 0) + ' big and ' + esc(counted[0].small || 0) + ' small and save.</div>' : '') +
+    '<div class="grid2">' +
     field('Date tubbed', inp('b_tub', x.tub, 'date')) +
     field('Tubbed by', staffSel('b_tby', x.tby || '')) + '</div>' +
     tubRow('Small tubs (150ml)', [['b_strays', tc.sTrays, 'full trays'], '× ' + setN('Small tubs per tray', 48) + ' in a tray  +', ['b_sloose', tc.sLoose, 'loose tubs']], 'b_stot', 'small tubs') +
     tubRow('Big tubs (500ml)', [['b_lhigh', tc.lHigh, 'tubs high'], '×', ['b_lstacks', tc.lStacks, 'stacks'], '+', ['b_lodd', tc.lOdd, 'odd tubs']], 'b_ltot', 'big tubs') +
     '<div class="grid2" style="margin-top:12px">' + field('Number of Napolis', inp('b_nodd', x.napolis !== '' && x.napolis != null ? x.napolis : (tc.nOdd == null ? '' : tc.nOdd), 'number')) + '</div><span id="b_ntot" hidden></span>' +
     '<div class="grid2" style="margin-top:12px">' + field('Weight of a filled small tub (g)', inp('b_sw', x.sw, 'number')) + field('Weight of a filled big tub (g)', inp('b_lw', x.lw, 'number')) + '</div>' +
-    (isOwner() && !isNew ? (function () { var o = overrun(x); return '<div class="hint" style="margin-top:8px">🌬️ <b>Overrun</b> (only you see this): ' + (o.yield != null ? 'from tubs made <b>' + o.yield + '%</b>' : 'from tubs made – once the tubs are counted') + ' · ' + (o.weight != null ? 'from tub weights <b>' + o.weight + '%</b>' : 'from tub weights – once a tub is weighed') + (set('Empty small tub weight (g)') === '' ? '<br><span class="small muted">Put the empty tub weights on the Settings tab so the weight figure is exact.</span>' : '') + '</div>'; })() : '') +
+    '<h3 style="margin-top:18px">Other flavours from this batch</h3><p class="muted small" style="margin-top:-6px">e.g. Apple Crumble and Sticky Toffee Pudding made from some of this mix. They go into stock under this batch number.</p>' +
+    '<div id="b_others"></div><button class="btn soft sm noprint" type="button" id="b_addother">+ Add another flavour</button>' +
+    (isOwner() && !isNew ? (function () { var o = overrun(Object.assign({}, x, { mix: runMix || x.mix, others: others })); return '<div class="hint" style="margin-top:8px">🌬️ <b>Overrun</b> (only you see this): ' + (o.yield != null ? 'from tubs made <b>' + o.yield + '%</b>' : 'from tubs made – once the tubs are counted') + ' · ' + (o.weight != null ? 'from tub weights <b>' + o.weight + '%</b>' : 'from tub weights – once a tub is weighed') + (set('Empty small tub weight (g)') === '' ? '<br><span class="small muted">Put the empty tub weights on the Settings tab so the weight figure is exact.</span>' : '') + '</div>'; })() : '') +
     calcLine +
     '<label class="tick"><input type="checkbox" id="b_label"' + (x.label === true || x.label === 'Yes' ? ' checked' : '') + '> Labels checked (flavour, batch number, best before, allergens)</label>' +
     '<p class="noprint"><button class="btn soft sm" type="button" id="b_tubnow">Tubbing today</button></p></div>' +
@@ -647,10 +691,27 @@ ROUTES.batch = function (no) {
   function gather() {
     return { no: val('b_no'), flavour: val('b_flavour'), date: val('b_date'), mix: num(val('b_mix')), start: val('b_start'), temp: num(val('b_temp')), hold: num(val('b_hold')), cool: num(val('b_cool')), end: num(val('b_end')),
       bb: val('b_bb'), pby: val('b_pby'), tub: val('b_tub'), large: tubTot('l'), small: tubTot('s'), napolis: tubTot('n'), tc: tubDetail(), sw: num(val('b_sw')), lw: num(val('b_lw')), label: val('b_label'), tby: val('b_tby'), comments: val('b_comments'),
-      lines: lines.filter(function (l) { return l.ingredient; }).map(function (l) { return { ingredient: l.ingredient, qty: num(l.qty), unit: l.unit, batch: l.batch, useBy: l.useBy }; }), status: b && b.status === 'Finished' ? 'Finished' : '' };
+      lines: lines.filter(function (l) { return l.ingredient; }).map(function (l) { return { ingredient: l.ingredient, qty: num(l.qty), unit: l.unit, batch: l.batch, useBy: l.useBy }; }), status: b && b.status === 'Finished' ? 'Finished' : '',
+      id: myId, others: readOthers(), _at: Date.now() };
   }
   var tmr;
   function dirty() { $('#app').setAttribute('data-dirty', '1'); clearTimeout(tmr); tmr = setTimeout(function () { keepDraft('batch:' + no, gather()); }, 400); }
+  // other flavours tubbed from this batch: flavour + small, big, Napolis
+  var otherFl = (D().flavours || []).concat(((D().xmas || {}).flavours || []).map(function (f) { return f.flavour; })).filter(function (f, i, a) { return f && a.indexOf(f) === i; });
+  function otherRow(o) {
+    return '<div class="b_oth" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:6px 0;padding:8px;border:1px solid #e6dfd0;border-radius:10px">' +
+      '<label class="f" style="flex:1 1 180px;margin:0">Flavour<input data-ok="flavour" list="dl_ofl" value="' + esc(o.flavour || '') + '" placeholder="Type or choose"></label>' +
+      '<label class="f" style="width:100px;margin:0">Small tubs<input data-ok="small" type="number" min="0" inputmode="numeric" value="' + esc(o.small || '') + '"></label>' +
+      '<label class="f" style="width:100px;margin:0">Big tubs<input data-ok="large" type="number" min="0" inputmode="numeric" value="' + esc(o.large || '') + '"></label>' +
+      '<label class="f" style="width:100px;margin:0">Napolis<input data-ok="napolis" type="number" min="0" inputmode="numeric" value="' + esc(o.napolis || '') + '"></label>' +
+      '<button class="btn soft sm noprint" type="button" data-odel>✕</button></div>';
+  }
+  function readOthers() { return $$('#b_others .b_oth').map(function (r) { var g = function (k) { return String(r.querySelector('[data-ok=' + k + ']').value).trim(); };
+    return { flavour: g('flavour'), small: num(g('small')), large: num(g('large')), napolis: num(g('napolis')) }; }).filter(function (o) { return o.flavour && (o.small || o.large || o.napolis); }); }
+  $('#b_others').innerHTML = '<datalist id="dl_ofl">' + otherFl.map(function (f) { return '<option value="' + esc(f) + '">'; }).join('') + '</datalist>' + others.map(otherRow).join('');
+  $('#b_addother').onclick = function () { $('#b_others').insertAdjacentHTML('beforeend', otherRow({})); dirty(); };
+  $('#b_others').addEventListener('click', function (e) { var d = e.target.closest('[data-odel]'); if (d) { d.closest('.b_oth').remove(); dirty(); } });
+  $('#b_others').addEventListener('input', dirty);
   drawLines(); check();
   $$('#app input, #app select, #app textarea').forEach(function (e) { if (!e.dataset.i) e.addEventListener('input', function () { dirty(); if (/^b_(temp|hold|cool|end)$/.test(e.id)) check(); }); });
   $('#b_flavour').onchange = function () {
@@ -678,11 +739,19 @@ ROUTES.batch = function (no) {
     if (!g.no) return toast('Enter the batch number');
     var part = (g.lines || []).filter(function (l) { return l.useBy && !/^\d{4}-\d{2}-\d{2}$/.test(String(l.useBy).trim()); });
     if (part.length && !confirm('These best before dates aren\'t full dates (day, month and year):\n\n' + part.map(function (l) { return '• ' + l.ingredient + ': "' + l.useBy + '"'; }).join('\n') + '\n\nTap OK to save anyway, or Cancel to correct them (write them like 2027-10-20).')) return;
-    if (isNew && (D().batches || []).some(function (z) { return String(z.no) === g.no; }) && !confirm('Batch ' + g.no + ' already exists. Save over it?')) return;
+    // a batch number already used by another record: the two (or more) are one production run
+    var joinMates = runMates(g.no, myId), wasShared = mates.length > 0 && String(g.no).trim() === String(x.no).trim();
+    if (joinMates.length && !wasShared) {
+      if (!confirm('Batch ' + g.no + ' already exists (' + joinMates.map(function (m) { return m.flavour + ', ' + m.mix + ' L, made ' + short(m.date); }).join('; ') + ').\n\nOK = this is part of the same production run – the tub count is shared between them\nCancel = go back and change the number')) return;
+      g.runTubs = g.large !== '' || g.small !== '' || g.napolis !== '';
+    } else g.runTubs = joinMates.length > 0;
+    var badOther = (g.others || []).find(function (o) { return o.flavour === g.flavour; });
+    if (badOther) return toast(g.flavour + ' is this batch\'s own flavour – put its tubs in the boxes above');
     if ((g.large !== '' || g.small !== '' || g.napolis !== '') && !g.tub) g.tub = today();
     var probs = check();
     if (probs.length && !confirm('Pasteurisation is outside the limits:\n\n• ' + probs.join('\n• ') + '\n\nIs this correct? Press OK to save it as it is, or Cancel to go back and fix a typing mistake.')) return;
     if (g.tub && !g.label && !confirm('Labels not ticked as checked. Save anyway?')) return;
+    delete g._at;
     record('batch', g, 'Batch ' + g.no + ' saved');
     dropDraft('batch:' + no);
     $('#app').removeAttribute('data-dirty');
@@ -1310,7 +1379,9 @@ ROUTES.ingstock = function () {
 
 /* ---------- shop orders: packing (no prices on staff devices) ---------- */
 function batchesFor(flavour) {
-  return (D().batches || []).filter(function (b) { return b.flavour === flavour && b.tub && b.status !== 'Finished'; }).sort(function (a, b) { return Number(a.no) - Number(b.no); });
+  var seen = {};
+  return (D().batches || []).filter(function (b) { return (b.flavour === flavour || (b.others || []).some(function (o) { return o.flavour === flavour; })) && b.tub && b.status !== 'Finished'; }).sort(function (a, b) { return Number(a.no) - Number(b.no); })
+    .filter(function (b) { if (seen[b.no]) return false; seen[b.no] = 1; return true; }); // a shared batch number shows once
 }
 ROUTES.packing = function (no) {
   var orders = (D().orders || []).filter(function (o) { return o.status === 'Confirmed' || o.status === 'Packing'; });
@@ -2181,19 +2252,19 @@ function prodAlerts() {
   te.forEach(function (x) {
     if (x.noBefore) { out += '<div style="background:#fff4d6;border:2px solid #d99a00;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🍦 Batch ' + esc(x.no) + ' ' + esc(x.flavour) + ' – no tub count entered</b><br>' +
       '<span class="small">The stock take on ' + esc(short(x.to)) + ' shows ' + x.small + ' small and ' + x.large + ' big ' + esc(x.flavour) + ' in total, but there\'s no earlier stock take to compare with, so this batch\'s share can\'t be worked out. Please enter the count.</span>' +
-      '<div style="margin-top:8px"><a class="btn sm" href="#batch/' + encodeURIComponent(x.no) + '">Enter the tub count</a></div></div>'; return; }
+      '<div style="margin-top:8px"><a class="btn sm" href="#batch/' + encodeURIComponent(x.id || x.no) + '">Enter the tub count</a></div></div>'; return; }
     out += '<div data-te="' + esc(x.no) + '" style="background:#fff4d6;border:2px solid #d99a00;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🍦 Batch ' + esc(x.no) + ' ' + esc(x.flavour) + ' – no tub count entered</b><br>' +
       '<span class="small">From the stock takes (' + esc(short(x.from)) + ' → ' + esc(short(x.to)) + '), about <b>' + x.small + ' small</b>, <b>' + x.large + ' big</b>' + (x.napolis ? ' and <b>' + x.napolis + ' Napolis</b>' : '') + ' were made. Does that look right?</span>' +
-      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" type="button" data-teok="' + esc(x.no) + '">Yes – save these</button><a class="btn soft sm" href="#batch/' + encodeURIComponent(x.no) + '">No – enter the count</a></div></div>';
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" type="button" data-teok="' + esc(x.no) + '">Yes – save these</button><a class="btn soft sm" href="#batch/' + encodeURIComponent(x.id || x.no) + '">No – enter the count</a></div></div>';
   });
   return out;
 }
 function wireProdAlerts() {
   $$('[data-teok]').forEach(function (b) { b.onclick = function () {
     var x = (D().tubEst || []).find(function (y) { return y.no === b.dataset.teok; }); if (!x) return;
-    record('tubCount', { no: x.no, large: x.large, small: x.small, napolis: x.napolis, from: x.from, to: x.to }, 'Batch ' + x.no + ' tub count saved');
+    record('tubCount', { id: x.id || x.no, no: x.no, large: x.large, small: x.small, napolis: x.napolis, from: x.from, to: x.to }, 'Batch ' + x.no + ' tub count saved');
     D().tubEst = D().tubEst.filter(function (y) { return y !== x; });
-    var bb = (D().batches || []).find(function (y) { return String(y.no) === x.no; }); if (bb) { bb.large = x.large; bb.small = x.small; bb.napolis = x.napolis; if (!bb.tub) bb.tub = bb.date; }
+    var bb = (D().batches || []).find(function (y) { return bid(y) === String(x.id || x.no); }); if (bb) { bb.large = x.large; bb.small = x.small; bb.napolis = x.napolis; if (!bb.tub) bb.tub = bb.date; }
     save(LS.data, S.data); b.closest('[data-te]').remove();
   }; });
 }
@@ -2234,11 +2305,12 @@ ROUTES.xmas = function () {
 function xmasTubTable(byF) {
   if (!Object.keys(byF).length) return '';
   var st = {}; ((D().xmas || {}).flavours || []).forEach(function (f) { st[f.flavour] = f; });
-  return '<h3>Big tubs ordered vs stock</h3><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Ordered</th><th>In stock now</th><th>By collection</th><th></th></tr>' +
+  return '<h3>Big tubs ordered vs stock</h3><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Ordered</th><th>Last stock take</th><th>Made since</th><th>By collection</th><th></th></tr>' +
     Object.keys(byF).sort(function (a, b) { return byF[b] - byF[a]; }).map(function (f) {
-      var s = st[f] || {}, bad = s.short > 0 || s.risk;
-      return '<tr' + (bad ? ' style="background:#fdecea"' : '') + '><td>' + esc(f) + '</td><td><b>' + byF[f] + '</b></td><td>' + (s.stock == null ? '<span class="muted">not counted</span>' : s.stock) + '</td><td>' + (s.atCollection == null ? '–' : Math.max(0, s.atCollection)) + (s.perWeek ? '<br><span class="small muted">sells ~' + s.perWeek + '/wk</span>' : '') + '</td><td>' + (bad ? '<b style="color:#b3262e">make ' + s.makeMore + ' more</b>' : '<span class="pill ok">OK</span>') + '</td></tr>';
-    }).join('') + '</table></div><p class="small muted">Stock is the last ice cream stock take plus tubs made since, less usual sales.' + ((D().xmas || {}).collection ? ' Collection: ' + esc(nice(D().xmas.collection)) + '.' : ' Add the collection date below to plan for it.') + '</p>';
+      var s = st[f] || {}, bad = s.short > 0 || s.risk, cl = s.countedL != null ? s.countedL : s.stock;
+      return '<tr' + (bad ? ' style="background:#fdecea"' : '') + '><td>' + esc(f) + '</td><td><b>' + byF[f] + '</b></td><td>' + (cl == null ? '<span class="muted">not counted</span>' : '<b>' + cl + '</b>' + (s.counted ? '<br><span class="small muted">' + esc(short(s.counted)) + '</span>' : '')) + '</td>' +
+        '<td>' + (s.madeSince ? '+' + s.madeSince : '–') + '</td><td>' + (s.atCollection == null ? '–' : Math.max(0, s.atCollection)) + (s.perWeek ? '<br><span class="small muted">sells ~' + s.perWeek + '/wk</span>' : '') + '</td><td>' + (bad ? '<b style="color:#b3262e">make ' + s.makeMore + ' more</b>' : '<span class="pill ok">OK</span>') + '</td></tr>';
+    }).join('') + '</table></div><p class="small muted"><b>Last stock take</b> is the big tub figure exactly as counted on the stock take page. <b>Made since</b> is big tubs from batches tubbed after that count (other flavours from a batch included). <b>By collection</b> takes off the usual sales up to collection day.' + ((D().xmas || {}).collection ? ' Collection: ' + esc(nice(D().xmas.collection)) + '.' : ' Add the collection date below to plan for it.') + '</p>';
 }
 // one flavour line on the Christmas set-up: on the page?, name, and (Dukes'mas only) its own price
 function xmasFlRow(f, sold) {
