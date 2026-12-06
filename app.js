@@ -11,6 +11,8 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function load(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
 function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('This device is out of storage space'); } }
+// a time from the sheet can arrive as a full date ("Sat Dec 30 1899 08:00:00 GMT…") – keep just the hours and minutes
+function hhmm(v) { var m = String(v == null ? '' : v).match(/(\d{1,2}):(\d{2})/); return m ? (m[1].length < 2 ? '0' : '') + m[1] + ':' + m[2] : ''; }
 function pad(n) { return (n < 10 ? '0' : '') + n; }
 function iso(d) { d = d || new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 function today() { return iso(new Date()); }
@@ -173,9 +175,11 @@ function applyLocal(op, data) {
       break;
     }
     case 'batchStatus': (data.batches || []).forEach(function (b) { if (String(b.no) === String(d.no)) b.status = d.status; }); break;
-    case 'delivery': data.lots = data.lots || []; upsertBy(data.lots, 'id', { id: d.id, date: d.date, item: d.item, supplier: d.supplier, qty: d.qty, unit: d.unit, useBy: d.useBy, temp: d.temp, batch: d.batch, comment: d.comment, by: d.by, status: d.status || 'Open' });
+    case 'delivery': data.lots = data.lots || []; upsertBy(data.lots, 'id', { id: d.id, date: d.date, item: d.item, supplier: d.supplier, qty: d.qty, unit: d.unit, useBy: d.useBy, temp: d.temp, batch: d.batch, comment: d.comment, by: d.by, status: d.status || 'Open', packs: d.packs || '', packSize: d.packSize || '' });
       if (d.item && !(data.ingredients || []).some(function (i) { return i.name.toLowerCase() === String(d.item).toLowerCase(); })) data.ingredients.push({ name: d.item, unit: d.unit, supplier: d.supplier, track: true });
       break;
+    case 'stockOk': data.stockChecks = (data.stockChecks || []).filter(function (x) { return x.id !== d.id; });
+      (data.iceStock || []).forEach(function (x) { if (x.id === d.id) { x.check = ''; if (d.small !== '') x.small = d.small; if (d.large !== '') x.large = d.large; } }); break;
     case 'lotStatus': (data.lots || []).forEach(function (l) { if (String(l.id) === String(d.id)) l.status = d.status; }); break;
     case 'temps': data.temps = data.temps || []; (d.days || []).forEach(function (day) { upsertBy(data.temps, 'date', { date: day.date, initials: day.initials, action: day.action, readings: day.readings }); }); break;
     case 'cleaning': data.cleaning = data.cleaning || []; upsertBy(data.cleaning, 'id', { id: d.id, date: d.date, list: d.list, by: d.by, comments: d.comments, batch: d.batch, items: d.items });
@@ -183,6 +187,7 @@ function applyLocal(op, data) {
       break;
     case 'pest': data.pest = data.pest || []; upsertBy(data.pest, 'id', d); data.due = (data.due || []).filter(function (x) { return x.key !== 'pest'; }); break;
     case 'iceStock': data.iceStock = (data.iceStock || []).filter(function (x) { return x.id.indexOf(d.id + ':') !== 0; }).concat(d.counts.map(function (c) { return Object.assign({ id: d.id + ':' + c.flavour, date: d.date, by: d.by }, c); }));
+      data.stockChecks = (data.stockChecks || []).filter(function (x) { return x.id.indexOf(d.id + ':') !== 0; }).concat(d.counts.filter(function (c) { return c.check; }).map(function (c) { return { id: d.id + ':' + c.flavour, date: d.date, flavour: c.flavour, small: c.small, large: c.large, check: c.check, by: d.by }; }));
       d.counts.forEach(function (c) { if (c.isNew && (data.flavours || []).indexOf(c.flavour) < 0) (data.flavours = data.flavours || []).push(c.flavour); });
       data.due = (data.due || []).filter(function (x) { return x.key !== 'stock'; }); break;
     case 'ingStock': data.ingStock = (data.ingStock || []).filter(function (x) { return x.id.indexOf(d.id + ':') !== 0; }).concat(d.counts.filter(function (c) { return c.qty !== ''; }).map(function (c) { return { id: d.id + ':' + c.ingredient, date: d.date, ingredient: c.ingredient, qty: c.qty, unit: c.unit, packs: c.packs, packSize: c.packSize, packType: c.packType, by: d.by }; }));
@@ -512,14 +517,15 @@ ROUTES.production = function () {
   var open = bs.filter(function (b) { return b.status === 'Pasteurised'; });
   var todays = bs.filter(function (b) { return b.status !== 'Pasteurised' && (b.date === today() || b.tub === today()) && !b.trimmed; });
   if (S.user === manager() && S.wantPast && !mgrOK()) { S.wantPast = false; return mgrSignIn('production'); }
-  var past = canPast() ? pastBatches().slice().sort(function (a, b) { return Number(b.no) - Number(a.no); }).filter(function (b) { return b.status !== 'Pasteurised'; }) : null;
+  // past batches: everyone sees the last 2 months (Jonny, and Paul with his passcode, can load the full history)
+  var past = (canPast() && S.allB ? S.allB : allBatches()).slice().sort(function (a, b) { return Number(b.no) - Number(a.no) || (b.date < a.date ? -1 : 1); }).filter(function (b) { return b.status !== 'Pasteurised'; });
   if (canPast() && !office() && !S.allB && navigator.onLine) loadPast().then(function (x) { if (x && (location.hash || '') === '#production') route(); });
   render(back() + '<h1>Production</h1>' + planCard() +
     '<div class="card"><a class="btn" href="#batch/new">+ Start a new batch</a><p class="muted">Next batch number: <b>' + esc(set('Next batch number')) + '</b></p></div>' +
     (open.length ? '<div class="card"><h2>Waiting to be tubbed</h2><div class="list">' + open.map(batchRow).join('') + '</div></div>' : '') +
     (todays.length ? '<div class="card"><h2>Today</h2><div class="list">' + todays.map(batchRow).join('') + '</div></div>' : '') +
-    (past ? '<div class="card"><h2>Past batches</h2><div class="list">' + (past.slice(0, 40).map(batchRow).join('') || '<p class="muted">' + (S.allB || office() ? 'None yet.' : 'Loading…') + '</p>') + '</div></div>'
-      : S.user === manager() ? '<div class="card"><button class="btn soft" id="p_past">🔒 Show past batches</button></div>' : ''));
+    '<div class="card"><h2>Past batches</h2><div class="list">' + (past.slice(0, 40).map(batchRow).join('') || '<p class="muted">None yet.</p>') + '</div>' +
+      (S.user === manager() && !canPast() ? '<button class="btn soft sm" id="p_past" style="margin-top:8px">🔒 Show older batches</button>' : '') + '</div>');
   if ($('#p_past')) $('#p_past').onclick = function () { S.wantPast = true; route(); };
 };
 // The batch plan Jonny last sent Paul (from the cream & milk order page): his notes first, then each batch and its ingredients.
@@ -614,7 +620,7 @@ ROUTES.batch = function (no) {
     '<p class="muted small">Filled in from the deliveries (oldest first). If more or less of something was used (brownies, caramel, Biscoff crumb), tap Edit and change the amount – the recipe updates for next time.</p>' +
     '<div class="scroll"><table class="t" id="b_lines"></table></div><div id="b_editbtns" style="display:none"><button class="btn soft sm" id="b_add" type="button">+ Add ingredient</button> <button class="btn soft sm" id="b_recalc" type="button">Recalculate from recipe</button></div></div>' +
     '<div class="card"><h2>Pasteurisation</h2><div class="grid3">' +
-    field('Start time', '<span style="display:flex;gap:6px">' + inp('b_start', x.start, 'time') + '<button class="btn soft sm noprint" type="button" id="b_startnow">Now</button></span>') +
+    field('Start time', '<span style="display:flex;gap:6px">' + inp('b_start', hhmm(x.start), 'time') + '<button class="btn soft sm noprint" type="button" id="b_startnow">Now</button></span>') +
     field('Temperature reached °C (at least ' + setN('Pasteurisation minimum °C', 65) + ')', inp('b_temp', x.temp, 'number')) +
     field('Held for, minutes (at least ' + setN('Pasteurisation minimum hold (mins)', 30) + ')', inp('b_hold', x.hold, 'number')) +
     field('Cooling time, minutes (' + setN('Cooling maximum (mins)', 60) + ' or less)', inp('b_cool', x.cool, 'number')) +
@@ -930,6 +936,8 @@ ROUTES.pest = function () {
 
 /* ---------- deliveries in ---------- */
 // delivery item list in groups: base mix first (most common), then flavour ingredients, consumables, packaging
+// "9 × 25 kg" when the packs were recorded, otherwise the total
+function lotQty(l) { return l.packs && l.packSize ? esc(l.packs) + ' × ' + esc(l.packSize) + ' ' + esc(l.unit || '') + '<br><span class="small muted">' + esc(r2(Number(l.qty) || 0, 3)) + ' ' + esc(l.unit || '') + '</span>' : esc(l.qty) + ' ' + esc(l.unit || ''); }
 function delGroups(ings) {
   var base = (D().recipe || []).filter(function (r) { return r.flavour === 'All flavours (base mix)'; }).map(function (r) { return String(r.ingredient).toLowerCase(); });
   var G = [['Base mix ingredients', []], ['Flavour ingredients', []], ['Consumables', []], ['Packaging', []]];
@@ -958,8 +966,8 @@ ROUTES.deliveries = function () {
     field('Item', '<select id="d_pick"><option value="">Choose the item…</option>' + delGroups(ings).map(function (g) { return '<optgroup label="' + esc(g[0]) + '">' + g[1].map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('') + '</optgroup>'; }).join('') + '</select>') +
     field('New item (if it\'s not on the list)', '<input id="d_item" placeholder="Type the name" autocomplete="off"><select id="d_cat" style="display:none;margin-top:6px"><option value="Dry goods">Base mix ingredient</option><option value="Flavouring" selected>Flavour ingredient</option><option value="Cleaning products">Consumable</option><option value="Packaging">Packaging</option></select>') +
     field('Supplier', inp('d_sup', keep.supplier, 'text', ' list="dl_sups"') + '<datalist id="dl_sups">' + suppliers.map(function (s) { return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>') +
-    field('Quantity', inp('d_qty', '', 'number')) +
-    field('Unit', '<select id="d_unit"><option value=""></option>' + ['L', 'ml', 'kg', 'g', 'tubs', 'buckets', 'bags', 'boxes', 'bottles', 'jars', 'slabs', 'packs', 'rolls', 'units'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select>') +
+    field('Pack size (how much in one pack)', '<span style="display:flex;gap:6px"><input id="d_psize" type="number" inputmode="decimal" step="any" style="flex:1" placeholder="e.g. 25"><select id="d_unit" style="width:96px"><option value=""></option>' + ['kg', 'g', 'L', 'ml', 'tubs', 'buckets', 'bags', 'boxes', 'bottles', 'jars', 'slabs', 'packs', 'rolls', 'units'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></span>') +
+    field('Number of packs', inp('d_packs', '', 'number', ' placeholder="e.g. 9"') + '<span class="small" id="d_tot" style="display:block;margin-top:4px;font-weight:bold;color:#1c2140"></span>') +
     field('Use by / best before', inp('d_use', '', 'date')) +
     field('Batch / lot number', inp('d_batch', '')) +
     field('Temperature °C (chilled items)', inp('d_temp', '', 'number', ' inputmode="decimal"')) +
@@ -968,11 +976,11 @@ ROUTES.deliveries = function () {
     '<button class="btn" id="d_save">Save & add another</button> <button class="btn soft sm" type="button" id="d_manage">Edit the item list</button></div><div id="d_list"></div>' +
     '<div class="card"><h2>In stock now (open lots)</h2><p class="muted small">Tap <b>Used up</b> when a lot is finished, so it isn\'t suggested on the next batch.</p><div class="scroll"><table class="t"><tr><th>Received</th><th>Item</th><th>Qty</th><th>Batch</th><th>Use by</th><th></th></tr>' +
     (open.map(function (l) {
-      return '<tr><td>' + esc(short(l.date)) + '</td><td>' + esc(l.item) + '<br><span class="muted small">' + esc(l.supplier || '') + '</span></td><td>' + esc(l.qty) + ' ' + esc(l.unit || '') + '</td><td>' + esc(l.batch) + '</td><td>' + esc(l.useBy ? short(l.useBy) : '') + '</td><td><button class="btn soft sm" data-fin="' + esc(l.id) + '">Used up</button></td></tr>';
+      return '<tr><td>' + esc(short(l.date)) + '</td><td>' + esc(l.item) + '<br><span class="muted small">' + esc(l.supplier || '') + '</span></td><td>' + lotQty(l) + '</td><td>' + esc(l.batch) + '</td><td>' + esc(l.useBy ? short(l.useBy) : '') + '</td><td><button class="btn soft sm" data-fin="' + esc(l.id) + '">Used up</button></td></tr>';
     }).join('') || '<tr><td colspan="6" class="muted">Nothing recorded yet.</td></tr>') + '</table></div></div>' +
     '<div class="card"><h2>Recent deliveries</h2><p class="muted small">Everything recorded lately, including lots that are used up. Older deliveries are on the Records page.</p><div class="scroll"><table class="t"><tr><th>Received</th><th>Item</th><th>Qty</th><th>Batch</th><th>Use by</th></tr>' +
     ((D().lots || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 30).map(function (l) {
-      return '<tr' + (l.status === 'Finished' ? ' class="muted"' : '') + '><td>' + esc(short(l.date)) + '</td><td>' + esc(l.item) + '<br><span class="small muted">' + esc(l.supplier || '') + (l.status === 'Finished' ? ' · used up' : '') + '</span></td><td>' + esc(l.qty) + ' ' + esc(l.unit || '') + '</td><td>' + esc(l.batch || '') + '</td><td>' + esc(l.useBy ? short(l.useBy) : '') + '</td></tr>';
+      return '<tr' + (l.status === 'Finished' ? ' class="muted"' : '') + '><td>' + esc(short(l.date)) + '</td><td>' + esc(l.item) + '<br><span class="small muted">' + esc(l.supplier || '') + (l.status === 'Finished' ? ' · used up' : '') + '</span></td><td>' + lotQty(l) + '</td><td>' + esc(l.batch || '') + '</td><td>' + esc(l.useBy ? short(l.useBy) : '') + '</td></tr>';
     }).join('') || '<tr><td colspan="5" class="muted">No deliveries recorded yet.</td></tr>') + '</table></div></div>');
   // picking an item fills in the supplier and unit from its last delivery, and 5 °C for chilled items (all can be changed)
   $('#d_item').addEventListener('input', function () { var on = !!val('d_item'); $('#d_cat').style.display = on ? '' : 'none'; if (on) $('#d_pick').value = ''; });
@@ -987,8 +995,19 @@ ROUTES.deliveries = function () {
     $('#d_unit').value = u;
     var chilled = /milk|cream|butter|yog|chill/i.test(v + ' ' + (g.category || '')) && !/powder/i.test(v) || (D().lots || []).some(function (l) { return l.item === v && l.temp !== '' && l.temp != null; });
     $('#d_temp').value = chilled ? 5 : '';
-    if (last.qty !== '' && last.qty != null) $('#d_qty').placeholder = 'last time ' + last.qty;
+    // pack size: from the ingredient list (e.g. sugar 25 kg bags), otherwise the last delivery
+    var ps = g.packSize || last.packSize || '', pu = (g.packSize && g.countUnit) || u;
+    if (pu && !Array.prototype.some.call($('#d_unit').options, function (o) { return o.value === pu; })) $('#d_unit').insertAdjacentHTML('beforeend', '<option>' + esc(pu) + '</option>');
+    $('#d_psize').value = ps; if (ps && pu) $('#d_unit').value = pu;
+    $('#d_packs').value = ''; $('#d_packs').placeholder = last.packs ? 'last time ' + last.packs : 'e.g. 9';
+    delTotal();
   };
+  // pack size × number of packs = the amount delivered
+  function delTotal() {
+    var a = num(val('d_psize')), n = num(val('d_packs')), u = val('d_unit');
+    $('#d_tot').textContent = a !== '' && n !== '' ? '= ' + r2(a * n, 3) + ' ' + u + ' delivered' : '';
+  }
+  ['d_psize', 'd_packs', 'd_unit'].forEach(function (id) { $('#' + id).addEventListener('input', delTotal); $('#' + id).addEventListener('change', delTotal); });
   $('#d_save').onclick = function () {
     var item = val('d_item') || val('d_pick');
     if (!item) return toast('What was delivered?');
@@ -998,7 +1017,14 @@ ROUTES.deliveries = function () {
     var t = num(val('d_temp'));
     if (/milk|cream/i.test(item) && t === '' && !confirm('No temperature entered for a chilled item. Save anyway?')) return;
     if (!bbOk([{ name: item, bb: val('d_use') }])) return;
-    record('delivery', { id: uid(), date: val('d_date'), item: item, category: isNewIng ? val('d_cat') : '', supplier: val('d_sup'), qty: num(val('d_qty')), unit: val('d_unit'), useBy: val('d_use'), temp: t, batch: val('d_batch'), comment: val('d_com'), by: val('d_by') },
+    var psz = num(val('d_psize')), pks = num(val('d_packs'));
+    if (psz === '' && pks === '') { $('#d_psize').focus(); return toast('Put in the pack size and how many packs'); }
+    if (psz === '') { $('#d_psize').focus(); return toast('How much is in one pack? e.g. 25 (kg)'); }
+    if (pks === '') { $('#d_packs').focus(); return toast('How many packs came?'); }
+    if (!val('d_unit')) { $('#d_unit').focus(); return toast('Choose the unit for the pack size (kg, L, …)'); }
+    var known = ings.find(function (i) { return i.name.toLowerCase() === item.toLowerCase(); }) || {};
+    if (known.packSize && Number(known.packSize) !== psz && !confirm(item + ' usually comes in packs of ' + known.packSize + ' ' + (known.countUnit || '') + '.\n\nThis one is ' + psz + ' ' + val('d_unit') + ' – is that right?\n\nOK – yes, save it (and remember the new size)\nCancel – let me fix it')) return;
+    record('delivery', { id: uid(), date: val('d_date'), item: item, category: isNewIng ? val('d_cat') : '', supplier: val('d_sup'), qty: r2(psz * pks, 3), packs: pks, packSize: psz, unit: val('d_unit'), useBy: val('d_use'), temp: t, batch: val('d_batch'), comment: val('d_com'), by: val('d_by') },
       item + ' saved' + (t !== '' && /milk|cream/i.test(item) && t > 5 ? ' – temperature is above 5 °C, Jonny will be told' : ''));
     keepDraft('delivery', { date: val('d_date'), supplier: val('d_sup') });
     route(); setTimeout(function () { $('#d_pick').focus(); }, 50);
@@ -1047,7 +1073,7 @@ ROUTES.deliveries = function () {
   };
   $$('[data-scan]').forEach(function (bt) { bt.onclick = function () { var tr = bt.closest('tr'); scanPhoto(function (r) { fillScan(r, tr.querySelector('[data-k=batch]'), tr.querySelector('[data-k=use]')); }); }; });
   // remembers the last unit and quantity for an item
-  $('#d_item').addEventListener('change', function () { var l = (D().lots || []).filter(function (x) { return String(x.item).toLowerCase() === val('d_item').toLowerCase(); }).pop(); if (l) { if (!val('d_unit') && l.unit) $('#d_unit').value = l.unit; if (!val('d_qty') && l.qty !== '' && l.qty != null) $('#d_qty').placeholder = 'last time ' + l.qty; } });
+  $('#d_item').addEventListener('change', function () { var l = (D().lots || []).filter(function (x) { return String(x.item).toLowerCase() === val('d_item').toLowerCase(); }).pop(); if (l) { if (!val('d_unit') && l.unit) $('#d_unit').value = l.unit; if (!val('d_psize') && l.packSize) $('#d_psize').value = l.packSize; if (l.packs) $('#d_packs').placeholder = 'last time ' + l.packs; delTotal(); } });
 };
 
 /* ---------- ice cream stock take ---------- */
@@ -1097,7 +1123,61 @@ ROUTES.stock = function (editDay) {
       return '<tr data-f3="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'napolis', cv(f, 'napolis')) + '</td>' + (mine ? '<td class="muted small noprint">' + (l && l.napolis ? esc(short(l.date)) + ': ' + l.napolis : '–') + '</td>' : '') + '</tr>'; }).join('') + '</table></div>' +
     '<div class="card"><h2>New flavour</h2><p class="muted small">For a flavour that isn\'t on the lists above. It\'s added to the flavour list when you save, so it shows with the others next time.</p><div id="s_new"></div>' +
     '<button class="btn soft" type="button" id="s_addnew">+ Add a new flavour</button></div>' +
+    '<div class="card"><h2>Made today</h2><p class="muted small">Any tubs made today – including festive and limited edition flavours. Batches already tubbed today are filled in from the batch record. Count today\'s tubs in the stock above as well.</p>' +
+    '<table class="t" id="s_made"><tr><th>Flavour</th><th>Big tubs</th><th>Small tubs</th><th></th></tr></table><button class="btn soft sm" type="button" id="s_addmade">+ Add a flavour made today</button></div>' +
     '<div class="bar"><button class="btn" id="s_save">Save stock take</button></div>');
+  // ----- made today: from batches tubbed today (their tub count), and anything typed on today's count before -----
+  var madeFromBatch = {};
+  allBatches().filter(function (b) { return b.tub === day && b.status !== 'Pasteurised'; }).forEach(function (b) {
+    var add = function (f, sm, lg) { if (!f || (!Number(sm) && !Number(lg))) return; var m = madeFromBatch[f] = madeFromBatch[f] || { S: 0, L: 0, no: [] }; m.S += Number(sm) || 0; m.L += Number(lg) || 0; if (m.no.indexOf(b.no) < 0) m.no.push(b.no); };
+    add(b.flavour, b.small, b.large); (b.others || []).forEach(function (o) { add(o.flavour, o.small, o.large); });
+  });
+  var madeRow = function (f, lg, sm, fromBatch) {
+    var opts = flv.concat(((D().xmas || {}).flavours || []).map(function (x) { return x.flavour; })).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    return '<tr class="s_md"' + (fromBatch ? ' data-batch="' + esc(fromBatch) + '"' : '') + '><td>' + (fromBatch ? '<b>' + esc(f) + '</b><input type="hidden" data-m="f" value="' + esc(f) + '"><br><span class="small muted">batch ' + esc(fromBatch) + '</span>'
+      : '<input data-m="f" list="dl_mfl" autocomplete="off" placeholder="Flavour" value="' + esc(f || '') + '" style="min-width:170px">') + '</td>' +
+      '<td><input data-m="L" inputmode="numeric" style="width:80px" value="' + esc(lg == null ? '' : lg) + '"' + (fromBatch ? ' readonly' : '') + '></td><td><input data-m="S" inputmode="numeric" style="width:80px" value="' + esc(sm == null ? '' : sm) + '"' + (fromBatch ? ' readonly' : '') + '></td>' +
+      '<td>' + (fromBatch ? '<span class="small muted">from the batch record</span>' : '<button class="btn soft sm" type="button" data-mdel>✕</button>') + '</td></tr>';
+  };
+  $('#s_made').insertAdjacentHTML('afterend', '<datalist id="dl_mfl">' + flv.concat(((D().xmas || {}).flavours || []).map(function (x) { return x.flavour; })).map(function (f) { return '<option value="' + esc(f) + '">'; }).join('') + '</datalist>');
+  Object.keys(madeFromBatch).forEach(function (f) { var m = madeFromBatch[f]; $('#s_made').insertAdjacentHTML('beforeend', madeRow(f, m.L, m.S, m.no.join(', '))); });
+  Object.keys(todays).forEach(function (f) { var c = todays[f]; if ((Number(c.madeS) || Number(c.madeL)) && !madeFromBatch[f]) $('#s_made').insertAdjacentHTML('beforeend', madeRow(f, c.madeL, c.madeS)); });
+  if (!$$('#s_made tr.s_md').length) $('#s_made').insertAdjacentHTML('beforeend', madeRow('', '', ''));
+  $('#s_addmade').onclick = function () { $('#s_made').insertAdjacentHTML('beforeend', madeRow('', '', '')); $$('#s_made [data-m=f]').pop().focus(); };
+  $('#s_made').addEventListener('click', function (e) { var d = e.target.closest('[data-mdel]'); if (d) d.closest('tr').remove(); });
+  $('#s_made').addEventListener('input', function () { $('#app').setAttribute('data-dirty', '1'); });
+  // reads the made-today rows: { flavour: { S, L, batch } } – or null (after a message) if something needs fixing
+  var readMade = function () {
+    var out = {}, rows = $$('#s_made tr.s_md');
+    for (var i = 0; i < rows.length; i++) {
+      var g = function (k) { return String(rows[i].querySelector('[data-m=' + k + ']').value).trim(); };
+      var f = g('f').replace(/\s+/g, ' '), lg = g('L'), sm = g('S');
+      if (!f && lg === '' && sm === '') continue;
+      var exact = flv.concat(((D().xmas || {}).flavours || []).map(function (x) { return x.flavour; })).find(function (x) { return x && String(x).toLowerCase() === f.toLowerCase(); });
+      if (exact) f = exact;
+      if (!f) { toast('Which flavour was made?'); rows[i].querySelector('[data-m=f]').focus(); return null; }
+      if (lg === '' && sm === '') { toast('How many tubs of ' + f + ' were made?'); rows[i].querySelector('[data-m=L]').focus(); return null; }
+      var m = out[f] = out[f] || { S: 0, L: 0, batch: '' };
+      m.S += Math.max(0, Math.round(Number(sm) || 0)); m.L += Math.max(0, Math.round(Number(lg) || 0)); if (rows[i].dataset.batch) m.batch = rows[i].dataset.batch;
+    }
+    return out;
+  };
+  // ----- does a count look right? last count + made since − usual sales, from the Google Sheet (stockExpect) -----
+  var EX = D().stockExpect || {};
+  var looksOff = function (r, made) {
+    var e = EX[r.flavour], m = made[r.flavour] || { S: 0, L: 0 }, out = [];
+    var one = function (k, word, count, blank, minGap) {
+      var last = e ? e[k] : null, madeSince = (e ? e['made' + k] : 0) + m[k];
+      if (blank) { if ((last || 0) + madeSince > 0) out.push(word + ' not counted' + (last ? ' (' + last + ' at the last count)' : '')); return; }
+      if (!e) return;
+      var most = last + madeSince, weeks = Math.max(0.5, (new Date(day) - new Date(e.date)) / 6048e5), usual = e['w' + k];
+      if (count > most + Math.max(minGap, most * 0.1)) out.push(word + ': ' + count + ' – more than there should be (' + last + ' at the last count' + (madeSince ? ' + ' + madeSince + ' made' : '') + ')');
+      else if (most - count > Math.max(minGap * 2, usual != null ? usual * weeks * 1.75 : 0) && most - count > most * 0.4)
+        out.push(word + ': ' + count + ' – ' + (most - count) + ' fewer than expected (' + last + ' at the last count' + (madeSince ? ' + ' + madeSince + ' made' : '') + (usual != null ? ', usually about ' + Math.round(usual) + ' sell a week' : '') + ')');
+    };
+    one('S', 'Small tubs', r.small, r.sBlank, 48); one('L', 'Big tubs', r.large, r.lBlank, 24);
+    return out;
+  };
   // a new flavour: name, batch no, best before and how many small and big tubs (typed as plain numbers)
   var newBox = function () {
     return '<div class="s_nf" style="border:1px solid #e6dfd0;border-radius:12px;padding:10px 12px;margin-bottom:10px">' +
@@ -1166,7 +1246,7 @@ ROUTES.stock = function (editDay) {
     tr.querySelector('[data-t=small]').textContent = el('trays').value !== '' ? Sm : '–';
     big.querySelector('[data-t=large]').textContent = useTot || el('stacks').value !== '' || el('height').value !== '' ? L : '–';
     tr.style.background = tubIn ? '' : AMBER; big.style.background = tubIn ? '' : AMBER;
-    return { any: tubIn, flavour: f, stacks: useTot ? '' : num(el('stacks').value), height: useTot ? '' : num(el('height').value), lextra: useTot ? L : (odd || ''), large: L, trays: num(el('trays').value), loose: '', small: Sm, napolis: num(el('napolis').value) };
+    return { any: tubIn, sBlank: el('trays').value === '', lBlank: !useTot && el('stacks').value === '' && el('height').value === '', flavour: f, stacks: useTot ? '' : num(el('stacks').value), height: useTot ? '' : num(el('height').value), lextra: useTot ? L : (odd || ''), large: L, trays: num(el('trays').value), loose: '', small: Sm, napolis: num(el('napolis').value) };
   }
   function missing() {
     var rows = $$('tr[data-f]').map(calc), notC = rows.filter(function (r) { return !r.any; }).map(function (r) { return r.flavour; });
@@ -1184,9 +1264,37 @@ ROUTES.stock = function (editDay) {
   $('#s_save').onclick = function () {
     var rows = missing(), counted = rows.filter(function (r) { return r.any || r.napolis !== ''; });
     var extra = readNew(); if (!extra) return;
+    var made = readMade(); if (!made) return;
     counted = counted.concat(extra);
     if (!counted.length) return toast('Nothing counted yet');
-    counted.forEach(function (r) { delete r.any; });
+    var byF = {}; counted.forEach(function (r) { byF[r.flavour] = r; });
+    var notIn = Object.keys(made).filter(function (f) { return !byF[f]; });
+    if (notIn.length) return toast(notIn.join(', ') + ' made today – count ' + (notIn.length > 1 ? 'them' : 'it') + ' in the stock above too (or as a new flavour)');
+    // figures that look wrong: ask before saving
+    var issues = [];
+    counted.forEach(function (r) { var o = r.isNew ? [] : looksOff(r, made); if (o.length) { r.check = o.join('; '); issues.push('• ' + r.flavour + ': ' + o.join('; ')); } });
+    var notCounted = rows.filter(function (r) { return !r.any && r.napolis === ''; }).map(function (r) { return r.flavour; }).filter(function (f) { var e = EX[f]; return e && (e.S || e.L); });
+    if (notCounted.length) issues.push('• Not counted at all: ' + notCounted.join(', '));
+    var boss = isOwner() || S.user === manager();
+    if (issues.length && !confirm('Please check these figures – they don\'t look right:\n\n' + issues.join('\n') + '\n\nOK – they\'re right, save them' + (boss ? '' : ' (' + owner() + ' or ' + manager() + ' will be asked to check them)') + '\nCancel – go back and fix them')) {
+      counted.forEach(function (r) { if (!r.check) return; $$('tr[data-f], tr[data-f2]').forEach(function (tr) { if ((tr.dataset.f || tr.dataset.f2) === r.flavour) tr.style.background = '#fdecea'; }); delete r.check; });
+      return;
+    }
+    // Jonny or Paul saying they're right is the check; anyone else's go on the home screen to be confirmed
+    if (boss) counted.forEach(function (r) { delete r.check; });
+    counted.forEach(function (r) { delete r.any; delete r.sBlank; delete r.lBlank; });
+    // made today: a batch record with no tub count gets this count; anything else (e.g. a festive flavour) is kept with the stock take
+    Object.keys(made).forEach(function (f) {
+      var m = made[f]; if (m.batch) return;
+      var b = allBatches().filter(function (x) { return x.flavour === f && x.status !== 'Finished' && x.date && x.date <= day && x.date >= addDays(day, -7) && !Number(x.small) && !Number(x.large) && !Number(x.napolis) && !x.trimmed; })
+        .sort(function (a, c) { return a.date < c.date ? 1 : -1; })[0];
+      if (b) {
+        record('tubCount', { id: bid(b), no: b.no, large: m.L, small: m.S, napolis: '', made: true, tubDate: day }, 'Batch ' + b.no + ' tub count saved');
+        runMates(b.no, bid(b)).concat([b]).forEach(function (x) { if (!x.tub) x.tub = day; if (x.status === 'Pasteurised') x.status = 'Tubbed'; });
+        b.small = m.S; b.large = m.L; save(LS.data, S.data); return;
+      }
+      byF[f].madeS = m.S || ''; byF[f].madeL = m.L || '';
+    });
     var by = val('s_by') || S.user, skipped = rows.length - (counted.length - extra.length);
     record('iceStock', { id: val('s_date') === day && todayId ? todayId : uid(), date: val('s_date'), by: by, counts: counted }, (edit ? 'Stock take for ' + nice(edit) + ' updated' : 'Stock take saved') + (skipped ? ' – ' + skipped + ' flavour' + (skipped > 1 ? 's' : '') + ' not counted' : ''));
     if (edit) S.own = null; // fetch the corrected figures next time
@@ -1544,7 +1652,7 @@ ROUTES.records = function (kind, from, to) {
     var bs = pastBatches().filter(function (b) { return inRange(b.date) || inRange(b.tub); }).sort(function (a, b) { return Number(a.no) - Number(b.no); });
     body = bs.map(function (b) {
       return '<div class="card pagebreak"><h2>Batch ' + esc(b.no) + ' – ' + esc(b.flavour) + '</h2><table class="t">' +
-        [['Date produced', nice(b.date)], ['Mix', b.mix ? b.mix + ' L' : ''], ['Pasteurisation start', b.start], ['Temperature reached', b.temp !== '' ? b.temp + ' °C' : ''], ['Held for', b.hold !== '' ? b.hold + ' mins' : ''],
+        [['Date produced', nice(b.date)], ['Mix', b.mix ? b.mix + ' L' : ''], ['Pasteurisation start', hhmm(b.start)], ['Temperature reached', b.temp !== '' ? b.temp + ' °C' : ''], ['Held for', b.hold !== '' ? b.hold + ' mins' : ''],
           ['Cooling time', b.cool !== '' ? b.cool + ' mins' : ''], ['End temperature', b.end !== '' ? b.end + ' °C' : ''], ['Pasteurised by', b.pby], ['Best before', nice(b.bb)], ['Tubbed', nice(b.tub) + (b.tby ? ' by ' + b.tby : '')],
           ['Tubs', (b.small || 0) + ' small, ' + (b.large || 0) + ' big' + (b.napolis ? ', ' + b.napolis + ' Napolis' : '')], ['Labels checked', b.label || ''], ['Comments', b.comments]].map(function (r) { return '<tr><th style="width:190px">' + esc(r[0]) + '</th><td>' + esc(r[1] == null ? '' : r[1]) + '</td></tr>'; }).join('') + '</table>' +
         '<h3>Ingredients</h3><table class="t"><tr><th>Ingredient</th><th>Amount</th><th>Batch no</th><th>Use by</th></tr>' + (b.lines || []).map(function (l) { return '<tr><td>' + esc(l.ingredient) + '</td><td>' + esc(l.qty) + ' ' + esc(l.unit) + '</td><td>' + esc(l.batch) + '</td><td>' + esc(l.useBy) + '</td></tr>'; }).join('') + '</table></div>';
@@ -1747,8 +1855,9 @@ function svgBars(rows, keys, names, opts) {
 }
 function dashHtml(d) {
   if (!d) return '';
-  var SL = setN('Small tub ml', 150) / 1000, LL = setN('Large tub ml', 500) / 1000;
-  var lit = function (s, l) { return (s || 0) * SL + (l || 0) * LL; };
+  // everything is in tubs sold: small and big counted separately (not litres)
+  var tubs = function (sm, lg) { return (sm || 0) + (lg || 0); };
+  var both = function (sm, lg) { return Math.round(sm || 0).toLocaleString('en-GB') + ' small · ' + Math.round(lg || 0).toLocaleString('en-GB') + ' big'; };
   var pct = function (a, b) { return b ? Math.round((a - b) / b * 100) : null; };
   var arrow = function (p) { return p == null ? '<span class="muted">–</span>' : '<span style="font-weight:bold">' + (p > 0 ? '▲ ' : p < 0 ? '▼ ' : '') + Math.abs(p) + '%</span>'; };
   var money = function (n) { return '£' + (Number(n) || 0).toLocaleString('en-GB', { minimumFractionDigits: 0, maximumFractionDigits: 0 }); };
@@ -1757,34 +1866,35 @@ function dashHtml(d) {
   var tiles = '', notes = [];
   if (ps.length) {
     var last = ps[ps.length - 1], prev = ps[ps.length - 2], prior = ps.slice(-5, -1);
-    var lastL = lit(last.gone.S, last.gone.L), prevL = prev ? lit(prev.gone.S, prev.gone.L) : null;
-    var avgL = prior.length ? prior.reduce(function (t, p) { return t + lit(p.gone.S, p.gone.L); }, 0) / prior.length : null;
-    var farmShare = lastL ? Math.round(lit(last.farm.S, last.farm.L) / lastL * 100) : 0;
+    var avg = function (k) { return prior.length ? prior.reduce(function (t, p) { return t + (p.gone[k] || 0); }, 0) / prior.length : null; };
+    var cmp = function (k) { return 'vs week before ' + arrow(prev ? pct(last.gone[k], prev.gone[k]) : null) + '<br>vs 4-week average ' + arrow(avg(k) == null ? null : pct(last.gone[k], avg(k))); };
     tiles = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px">' +
-      tile('Tubs sold – last week', last.gone.S + ' small<br>' + last.gone.L + ' big', 'vs week before ' + arrow(prevL == null ? null : pct(lastL, prevL))) +
-      tile('Litres sold – last week', Math.round(lastL), 'vs 4-week average ' + arrow(avgL == null ? null : pct(lastL, avgL))) +
+      tile('Small tubs sold – last week', Math.round(last.gone.S).toLocaleString('en-GB'), cmp('S')) +
+      tile('Big tubs sold – last week', Math.round(last.gone.L).toLocaleString('en-GB'), cmp('L')) +
       tile('Shop orders – 4 weeks', money((d.shops || []).reduce(function (t, s) { return t + s.value; }, 0)), 'vs 4 weeks before ' + arrow(pct((d.shops || []).reduce(function (t, s) { return t + s.value; }, 0), (d.shops || []).reduce(function (t, s) { return t + s.prev; }, 0)))) +
-      tile('Farm shop share', farmShare + '%', 'of last week\'s litres') + '</div>';
+      tile('Farm shop – last week', last.farm.S + ' small<br>' + last.farm.L + ' big', (last.gone.S ? Math.round(last.farm.S / last.gone.S * 100) + '% of small tubs' : '') + (last.gone.L ? ' · ' + Math.round(last.farm.L / last.gone.L * 100) + '% of big tubs' : '')) + '</div>';
     // patterns
-    var best = ps.reduce(function (b, p) { return !b || lit(p.gone.S, p.gone.L) > lit(b.gone.S, b.gone.L) ? p : b; }, null);
-    if (best && ps.length > 2) notes.push('Best week so far: <b>' + esc(short(best.from)) + ' – ' + esc(short(best.to)) + '</b> (' + Math.round(lit(best.gone.S, best.gone.L)) + ' L).');
-    if (avgL && lastL) notes.push('Last week was ' + (lastL >= avgL ? '<b>up ' : '<b>down ') + Math.abs(pct(lastL, avgL)) + '%</b> on the 4 weeks before.');
+    var best = ps.reduce(function (b, p) { return !b || tubs(p.gone.S, p.gone.L) > tubs(b.gone.S, b.gone.L) ? p : b; }, null);
+    if (best && ps.length > 2) notes.push('Best week so far: <b>' + esc(short(best.from)) + ' – ' + esc(short(best.to)) + '</b> (' + both(best.gone.S, best.gone.L) + ').');
+    var aS = avg('S'), aL = avg('L');
+    if (aS && last.gone.S) notes.push('Small tubs last week were ' + (last.gone.S >= aS ? '<b>up ' : '<b>down ') + Math.abs(pct(last.gone.S, aS)) + '%</b> on the 4 weeks before' + (aL && last.gone.L ? ', big tubs ' + (last.gone.L >= aL ? '<b>up ' : '<b>down ') + Math.abs(pct(last.gone.L, aL)) + '%</b>' : '') + '.');
   }
-  // flavour trends: last 4 periods vs the 4 before
-  var fl = {}, add = function (list, k) { list.forEach(function (p) { (p.byFlavour || []).forEach(function (f) { fl[f.flavour] = fl[f.flavour] || [0, 0]; fl[f.flavour][k] += lit(f.S, f.L); }); }); };
+  // flavour trends: last 4 periods vs the 4 before (tubs)
+  var fl = {}, add = function (list, k) { list.forEach(function (p) { (p.byFlavour || []).forEach(function (f) { var x = fl[f.flavour] = fl[f.flavour] || { S: [0, 0], L: [0, 0] }; x.S[k] += f.S || 0; x.L[k] += f.L || 0; }); }); };
   add(ps.slice(-4), 0); add(ps.slice(-8, -4), 1);
-  var tot4 = Object.keys(fl).reduce(function (t, f) { return t + fl[f][0]; }, 0);
-  var flRows = Object.keys(fl).map(function (f) { return { f: f, now: fl[f][0], before: fl[f][1], ch: pct(fl[f][0], fl[f][1]) }; }).sort(function (a, b) { return b.now - a.now; });
-  var up = flRows.filter(function (x) { return x.ch != null && x.before > 2; }).sort(function (a, b) { return b.ch - a.ch; });
+  var tot4 = Object.keys(fl).reduce(function (t, f) { return t + fl[f].S[0] + fl[f].L[0]; }, 0);
+  var flRows = Object.keys(fl).map(function (f) { var x = fl[f], now = x.S[0] + x.L[0], before = x.S[1] + x.L[1]; return { f: f, S: x.S[0], L: x.L[0], now: now, before: before, ch: pct(now, before) }; }).sort(function (a, b) { return b.now - a.now; });
+  var up = flRows.filter(function (x) { return x.ch != null && x.before > 10; }).sort(function (a, b) { return b.ch - a.ch; });
   if (up.length > 1) { notes.push('Growing fastest: <b>' + esc(up[0].f) + '</b> (' + arrow(up[0].ch) + '). Slowing most: <b>' + esc(up[up.length - 1].f) + '</b> (' + arrow(up[up.length - 1].ch) + ').'); }
   (d.lapsed || []).forEach(function (s) { notes.push('🛎️ <b>' + esc(s.shop) + '</b> hasn\'t ordered for ' + s.days + ' days (usually every ' + s.usual + ').'); });
   var made = d.made || [];
-  if (made.length) { var m8 = made.slice(-8); notes.push('Production: about <b>' + Math.round(m8.reduce(function (t, x) { return t + x.litres; }, 0) / m8.length) + ' L a week</b> over the last ' + m8.length + ' production week' + (m8.length > 1 ? 's' : '') + '.'); }
-  var weekly = ps.length ? '<h3>Where it went each week (litres)</h3><div class="small" style="display:flex;gap:16px;margin:4px 0 6px">' + ['Shops', 'Weddings', 'Farm shop'].map(function (n, i) { return '<span><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:' + DASH_C[i] + ';vertical-align:-1px"></span> ' + n + '</span>'; }).join('') + '</div>' +
-    svgBars(ps.map(function (p) { return { label: short(p.from) + ' – ' + short(p.to), short: short(p.to), values: [lit(p.shopTotal.S, p.shopTotal.L), lit(p.weddings.S, p.weddings.L || 0), lit(p.farm.S, p.farm.L)] }; }), [0, 1, 2], ['Shops', 'Weddings', 'Farm shop'], { unit: ' L', title: 'Litres sold each week by where it went' }) +
-    '<details><summary>Show as a table</summary><table class="t"><tr><th>Week</th><th>Shops</th><th>Weddings</th><th>Farm shop</th><th>Total (L)</th></tr>' + ps.slice().reverse().map(function (p) { return '<tr><td>' + esc(short(p.from)) + ' – ' + esc(short(p.to)) + '</td><td>' + Math.round(lit(p.shopTotal.S, p.shopTotal.L)) + '</td><td>' + Math.round(lit(p.weddings.S, p.weddings.L || 0)) + '</td><td>' + Math.round(lit(p.farm.S, p.farm.L)) + '</td><td><b>' + Math.round(lit(p.gone.S, p.gone.L)) + '</b></td></tr>'; }).join('') + '</table></details>' : '';
+  if (made.length) { var m8 = made.slice(-8); notes.push('Production: about <b>' + Math.round(m8.reduce(function (t, x) { return t + x.litres; }, 0) / m8.length) + ' L of mix a week</b> over the last ' + m8.length + ' production week' + (m8.length > 1 ? 's' : '') + '.'); }
+  var legend = '<div class="small" style="display:flex;gap:16px;margin:4px 0 6px">' + ['Shops', 'Weddings', 'Farm shop'].map(function (n, i) { return '<span><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:' + DASH_C[i] + ';vertical-align:-1px"></span> ' + n + '</span>'; }).join('') + '</div>';
+  var chart = function (k, word) { return '<h3>' + word + ' sold each week</h3>' + legend + svgBars(ps.map(function (p) { return { label: short(p.from) + ' – ' + short(p.to), short: short(p.to), values: [p.shopTotal[k] || 0, p.weddings[k] || 0, p.farm[k] || 0] }; }), [0, 1, 2], ['Shops', 'Weddings', 'Farm shop'], { unit: ' tubs', title: word + ' sold each week by where they went' }); };
+  var weekly = ps.length ? chart('S', 'Small tubs') + chart('L', 'Big tubs') +
+    '<details><summary>Show as a table</summary><div class="scroll"><table class="t"><tr><th>Week</th><th>Shops</th><th>Weddings</th><th>Farm shop</th><th>Total</th></tr>' + ps.slice().reverse().map(function (p) { return '<tr><td>' + esc(short(p.from)) + ' – ' + esc(short(p.to)) + '</td><td>' + both(p.shopTotal.S, p.shopTotal.L) + '</td><td>' + both(p.weddings.S, p.weddings.L) + '</td><td>' + both(p.farm.S, p.farm.L) + '</td><td><b>' + both(p.gone.S, p.gone.L) + '</b></td></tr>'; }).join('') + '</table></div></details>' : '';
   var months = (d.months || []).length ? '<h3>Shop orders by month</h3>' + svgBars(d.months.map(function (m) { var dt = new Date(m.month + '-01'); return { label: dt.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }), short: dt.toLocaleDateString('en-GB', { month: 'short' }), values: [m.value] }; }), [0], ['Shop orders'], { money: true, title: 'Shop order value by month' }) : '';
-  var flTable = flRows.length ? '<h3>Flavours – last 4 weeks</h3><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Litres</th><th>Share</th><th>vs 4 weeks before</th></tr>' + flRows.map(function (x) { return '<tr><td>' + esc(x.f) + '</td><td>' + Math.round(x.now) + '</td><td><span style="display:inline-block;height:8px;border-radius:0 4px 4px 0;background:#2a78d6;width:' + Math.round(tot4 ? x.now / tot4 * 120 : 0) + 'px;vertical-align:middle"></span> ' + (tot4 ? Math.round(x.now / tot4 * 100) : 0) + '%</td><td>' + arrow(x.before > 2 ? x.ch : null) + '</td></tr>'; }).join('') + '</table></div>' : '';
+  var flTable = flRows.length ? '<h3>Flavours – tubs sold in the last 4 weeks</h3><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Small</th><th>Big</th><th>Share</th><th>vs 4 weeks before</th></tr>' + flRows.map(function (x) { return '<tr><td>' + esc(x.f) + '</td><td>' + Math.round(x.S) + '</td><td>' + Math.round(x.L) + '</td><td><span style="display:inline-block;height:8px;border-radius:0 4px 4px 0;background:#2a78d6;width:' + Math.round(tot4 ? x.now / tot4 * 120 : 0) + 'px;vertical-align:middle"></span> ' + (tot4 ? Math.round(x.now / tot4 * 100) : 0) + '%</td><td>' + arrow(x.before > 10 ? x.ch : null) + '</td></tr>'; }).join('') + '</table></div>' : '';
   var shopTable = (d.shops || []).length ? '<h3>Shops – last 4 weeks</h3><div class="scroll"><table class="t"><tr><th>Shop</th><th>Orders £</th><th>vs 4 weeks before</th><th>Tubs</th><th>Last order</th></tr>' + d.shops.map(function (s) { return '<tr><td>' + esc(s.shop) + '</td><td>' + money(s.value) + '</td><td>' + arrow(s.prev ? pct(s.value, s.prev) : null) + '</td><td>' + s.S + ' S / ' + s.L + ' L</td><td>' + esc(s.last ? short(s.last) : '–') + '</td></tr>'; }).join('') + '</table></div>' : '';
   var wk = function (w) { return w == null ? '–' : w <= 0 ? '<b style="color:#b3261e">will run out</b>' : w <= 3 ? '<b style="color:#b3261e">' + w + ' wks ⚠️</b>' : w + ' wks'; };
   var lowT = (d.lowest || []).length ? '<h3>Running lowest – weeks left</h3><p class="muted small">From sales patterns, minus shop orders and weddings already booked.</p><table class="t"><tr><th>Flavour</th><th>Small tubs</th><th>Big tubs</th></tr>' + d.lowest.map(function (f) { return '<tr><td>' + esc(f.flavour) + '</td><td>' + wk(f.weeksLeftS) + '</td><td>' + wk(f.weeksLeftL) + '</td></tr>'; }).join('') + '</table>' : '';
@@ -1853,12 +1963,12 @@ function drawOffice(data, mine) {
     (reqs.length ? '<div class="card"><h2>Recipe changes to approve</h2>' + reqs.map(function (q) { return '<a class="row" href="#recipes/' + encodeURIComponent(q.flavour) + '"><span><b>' + esc(q.flavour) + '</b><br><span class="muted">asked for by ' + esc(q.by) + ' · ' + esc(short(q.date)) + '</span></span><span class="btn sm">Review</span></a>'; }).join('') + '</div>' : '') +
     (mine ? dashHtml(data.dash) + salesHtml(data.sales) : '') +
     (!mine ? '<div class="card" style="border:2px solid #b3261e"><h2>⚠️ Stock getting low</h2><p class="muted small">Flavours with about 3 weeks or less left.</p>' + ((data.low || []).length ? '<table class="t"><tr><th>Flavour</th><th>Big tubs</th><th>Small tubs</th><th>About</th></tr>' + data.low.map(function (f) { return '<tr><td><b>' + esc(f.flavour) + '</b></td><td>' + (f.large == null ? '–' : f.large) + '</td><td>' + (f.small == null ? '–' : f.small) + '</td><td>' + f.weeksLeft + ' wks</td></tr>'; }).join('') + '</table>' : '<p class="muted">Nothing running low.</p>') + '</div>' : '') +
-    '<div class="card"><h2>Make next</h2><p class="muted small">Estimated from the last stock take, plus batches tubbed, minus shop orders packed and weddings since.</p><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Large now</th><th>Small now</th>' + (mine ? '<th>Uses (L/week)</th>' : '') + '<th>Weeks left</th><th>Weddings ahead</th></tr>' +
+    '<div class="card"><h2>Make next</h2><p class="muted small">Estimated from the last stock take, plus batches tubbed, minus shop orders packed and weddings since.</p><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Large now</th><th>Small now</th>' + (mine ? '<th>Sells a week</th>' : '') + '<th>Weeks left</th><th>Weddings ahead</th></tr>' +
     (I.produceFirst && I.produceFirst.length ? I.produceFirst : (I.flavours || [])).map(function (p) {
       var f = (I.flavours || []).find(function (x) { return x.flavour === p.flavour; }) || p;
-      return '<tr><td><b>' + esc(f.flavour) + '</b></td><td>' + (f.large == null ? '–' : f.large) + '</td><td>' + (f.small == null ? '–' : f.small) + '</td>' + (mine ? '<td>' + (f.weeklyLitres || '–') + '</td>' : '') + '<td>' + (f.weeksLeft != null && f.weeksLeft < 2 ? '<span class="pill bad">' + f.weeksLeft + ' wks</span>' : wk(f.weeksLeft)) + '</td><td>' + (f.reservedSmall ? f.reservedSmall + ' small' + (f.shortfall ? ' <span class="pill bad">' + f.shortfall + ' short</span>' : '') : '') + '</td></tr>';
+      return '<tr><td><b>' + esc(f.flavour) + '</b></td><td>' + (f.large == null ? '–' : f.large) + '</td><td>' + (f.small == null ? '–' : f.small) + '</td>' + (mine ? '<td>' + (f.weeklyS || f.weeklyL ? Math.round(f.weeklyS || 0) + ' small<br>' + Math.round(f.weeklyL || 0) + ' big' : '–') + '</td>' : '') + '<td>' + (f.weeksLeft != null && f.weeksLeft < 2 ? '<span class="pill bad">' + f.weeksLeft + ' wks</span>' : wk(f.weeksLeft)) + '</td><td>' + (f.reservedSmall ? f.reservedSmall + ' small' + (f.shortfall ? ' <span class="pill bad">' + f.shortfall + ' short</span>' : '') : '') + '</td></tr>';
     }).join('') + '</table></div></div>' +
-    (mine ? '<div class="card"><h2>Best sellers</h2>' + ((I.bestSellers || []).map(function (b, i) { return '<div class="row"><span>' + (i + 1) + '. ' + esc(b.flavour) + '</span><b>' + b.weeklyLitres + ' L/week</b></div>'; }).join('') || '<p class="muted">Builds up as stock takes and orders are recorded.</p>') + '</div>' : '') +
+    (mine ? '<div class="card"><h2>Best sellers</h2>' + ((I.bestSellers || []).map(function (b, i) { var f = (I.flavours || []).find(function (x) { return x.flavour === b.flavour; }) || b; return '<div class="row"><span>' + (i + 1) + '. ' + esc(b.flavour) + '</span><b>' + Math.round(f.weeklyS || 0) + ' small · ' + Math.round(f.weeklyL || 0) + ' big a week</b></div>'; }).join('') || '<p class="muted">Builds up as stock takes and orders are recorded.</p>') + '</div>' : '') +
     '<div class="card"><h2>Ingredients – when to order</h2><p class="muted small">From the last count, plus deliveries, minus what batches used. Flagged when it will run out within its lead time (+1 week).</p><div class="scroll"><table class="t"><tr><th>Ingredient</th><th>In stock (est.)</th><th>Use per week</th><th>Weeks left</th><th>Lead time</th><th>Supplier</th></tr>' +
     (I.ingredients || []).map(function (g) { var em = ((D().ingredients || []).find(function (x) { return x.name === g.name; }) || {}).supplierEmail; return '<tr><td>' + esc(g.name) + (g.mixL && g.mixL.length ? '<br><span class="small muted">≈ ' + g.mixL.map(function (m) { return m.litres.toLocaleString('en-GB') + ' L of mix' + (m.flavour === 'any flavour' ? '' : ' (' + esc(m.flavour) + ')'); }).join(', ') + '</span>' : '') + '</td><td>' + (g.est == null ? '<span class="muted">not counted</span>' : g.est + ' ' + esc(g.unit)) + '</td><td>' + (g.weeklyUse || '–') + '</td><td>' + (g.warn ? '<span class="pill bad">' + g.weeksLeft + ' – order now</span>' : (g.weeksLeft == null ? '–' : g.weeksLeft)) + '</td><td>' + g.lead + ' wks</td><td>' + esc(g.supplier || '?') + (g.warn ? ' <a class="btn soft sm" href="' + esc(orderMail([g.name], g.supplier, em)) + '">✉️ Draft order</a>' : '') + '</td></tr>'; }).join('') + '</table></div><p class="muted small">"Draft order" opens an email in your mail app for you to check and send. Add supplier email addresses in the Supplier email column on the Ingredients tab.</p></div>' +
     ((D().toOrder || []).length ? '<div class="card"><h2>🛒 Asked to be ordered</h2>' + D().toOrder.map(function (o) { var g = (D().ingredients || []).find(function (x) { return x.name === o.item; }) || {}; return '<div class="row"><span><b>' + esc(o.item) + '</b><br><span class="muted small">asked by ' + esc(o.by || '') + ' · ' + esc(short(o.date)) + (g.supplier ? ' · ' + esc(g.supplier) : '') + '</span></span><span><a class="btn soft sm" href="' + esc(orderMail([o.item], g.supplier, g.supplierEmail)) + '">✉️ Draft order</a> <button class="btn sm" data-ordered="' + esc(o.id || '') + '">Ordered ✓</button></span></div>'; }).join('') + '</div>' : '') +
@@ -2117,7 +2227,7 @@ function drawTotals(r, which) {
     '<div class="hint" style="margin-bottom:14px"><b>' + esc(m.label || '') + ' so far vs the same days last year:</b> shop sales ' + gbp(mc.shopSales, 0) + ' (' + mpc('shopSales') + ') · tubs sold ' + n(mc.soldS + mc.soldL) + ' (' + mpc('soldS') + ') · mix made ' + n(mc.mixLitres) + ' L (' + mpc('mixLitres') + ')</div>' +
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px">' +
     tile('Shop sales', gbp(c.shopSales, 0), n(c.shopOrders) + ' orders · ' + n(c.shopTubsS) + ' small, ' + n(c.shopTubsL) + ' big', ['shopSales']) +
-    tile('Tubs sold (all)', n(c.soldS + c.soldL), n(c.soldS) + ' small · ' + n(c.soldL) + ' big · ≈ ' + n(c.soldLitres) + ' L' + (c.weeksCounted ? '' : '<br><i>needs stock takes</i>'), ['soldS']) +
+    tile('Tubs sold (all)', n(c.soldS + c.soldL), n(c.soldS) + ' small · ' + n(c.soldL) + ' big' + (c.weeksCounted ? '' : '<br><i>needs stock takes</i>'), ['soldS']) +
     tile('Farm shop', n(c.farmS + c.farmL) + ' tubs', n(c.farmS) + ' small · ' + n(c.farmL) + ' big', ['farmS']) +
     tile('Weddings', n(c.weddings), n(c.weddingTubs) + ' small tubs served', ['weddings']) +
     tile('Tubs made', n(c.madeS + c.madeL), n(c.madeS) + ' small · ' + n(c.madeL) + ' big' + (c.madeN ? ' · ' + n(c.madeN) + ' Napolis' : ''), ['madeS']) +
@@ -2247,7 +2357,7 @@ function bbOk(list) {
 // home screen (Jonny and Paul): staff hours still to enter after a production day, and tub counts to confirm
 function prodAlerts() {
   if (!(isOwner() || S.user === manager())) return '';
-  var out = '', hd = D().hoursDue || [], te = D().tubEst || [];
+  var out = stockCheckAlerts() + lowIngAlert(), hd = D().hoursDue || [], te = D().tubEst || [];
   if (hd.length) out += '<a href="#hours" style="display:flex;gap:10px;background:#e8f0fe;border:2px solid #1c2140;color:#1c2140;text-decoration:none;border-radius:12px;padding:12px 14px;margin-bottom:12px"><span style="font-size:22px">⏱️</span><span><b>Enter the staff hours</b><br><span class="small">Production on ' + hd.map(function (d) { return esc(nice(d)); }).join(', ') + ' – no hours entered yet.</span></span></a>';
   te.forEach(function (x) {
     if (x.noBefore) { out += '<div style="background:#fff4d6;border:2px solid #d99a00;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🍦 Batch ' + esc(x.no) + ' ' + esc(x.flavour) + ' – no tub count entered</b><br>' +
@@ -2259,7 +2369,33 @@ function prodAlerts() {
   });
   return out;
 }
+// ingredients that will run out within their lead time (+1 week), or are below the "Reorder at" level on the Ingredients tab
+function lowIngAlert() {
+  var low = (D().ingNow || []).filter(function (g) { return g.warn; }); if (!low.length) return '';
+  var u = function (g) { return g.est == null ? 'not counted' : 'about ' + r2(g.est, 1) + ' ' + esc(g.unit || '') + ' left' + (g.weeksLeft != null ? ' (' + g.weeksLeft + ' week' + (g.weeksLeft === 1 ? '' : 's') + ')' : ''); };
+  return '<div style="background:#fdecea;border:2px solid #b3262e;color:#5a1712;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🛒 Running low – order now</b><br><span class="small">' +
+    low.map(function (g) { return '<b>' + esc(g.name) + '</b>: ' + u(g) + (g.supplier ? ' · ' + esc(g.supplier) : '') + (g.lead ? ' · takes ' + g.lead + ' wk' + (g.lead === 1 ? '' : 's') + ' to come' : ''); }).join('<br>') +
+    '</span><div class="small" style="margin-top:6px">Worked out from the last ingredient count, plus deliveries, minus what the batches have used.</div></div>';
+}
+// stock take figures that looked wrong when they were saved – not used in any figures until confirmed or corrected here
+function stockCheckAlerts() {
+  var c = D().stockChecks || []; if (!c.length) return '';
+  return '<div style="background:#fff4d6;border:2px solid #d99a00;color:#5a3d00;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🍨 Stock take figures to check</b><br><span class="small">These looked wrong when they were saved, so they\'re left out of all the figures until they\'re confirmed or corrected.</span>' +
+    c.map(function (x) {
+      return '<div data-sc="' + esc(x.id) + '" style="border-top:1px solid #e3c46b;margin-top:10px;padding-top:10px"><b>' + esc(x.flavour) + '</b> <span class="small">– ' + esc(short(x.date)) + ', ' + esc(String(x.by || '').split(' (')[0]) + '</span><br><span class="small">' + esc(x.check) + '</span>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:6px"><label class="f" style="width:120px;margin:0">Small tubs<input data-k="small" inputmode="numeric" value="' + esc(x.small) + '"></label><label class="f" style="width:120px;margin:0">Big tubs<input data-k="large" inputmode="numeric" value="' + esc(x.large) + '"></label>' +
+        '<button class="btn sm" type="button" data-scok="' + esc(x.id) + '">Save – these are right</button></div></div>';
+    }).join('') + '</div>';
+}
 function wireProdAlerts() {
+  $$('[data-scok]').forEach(function (b) { b.onclick = function () {
+    var box = b.closest('[data-sc]'), x = (D().stockChecks || []).find(function (y) { return y.id === b.dataset.scok; }); if (!x) return;
+    var sm = num(box.querySelector('[data-k=small]').value), lg = num(box.querySelector('[data-k=large]').value);
+    if (sm === '' || lg === '') return toast('Put in both the small and big tubs (0 if there are none)');
+    var changed = Number(sm) !== Number(x.small) || Number(lg) !== Number(x.large);
+    record('stockOk', { id: x.id, small: sm, large: lg }, x.flavour + (changed ? ' corrected' : ' confirmed') + ' – it\'s back in the figures');
+    D().stockChecks = D().stockChecks.filter(function (y) { return y !== x; }); save(LS.data, S.data); route();
+  }; });
   $$('[data-teok]').forEach(function (b) { b.onclick = function () {
     var x = (D().tubEst || []).find(function (y) { return y.no === b.dataset.teok; }); if (!x) return;
     record('tubCount', { id: x.id || x.no, no: x.no, large: x.large, small: x.small, napolis: x.napolis, from: x.from, to: x.to }, 'Batch ' + x.no + ' tub count saved');
