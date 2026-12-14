@@ -64,7 +64,9 @@ function boot() {
   if ($('#refresh')) $('#refresh').onclick = refreshPage;
   window.addEventListener('pagehide', keepSession); window.addEventListener('beforeunload', keepSession);
   window.addEventListener('hashchange', route);
-  ['input', 'change', 'click'].forEach(function (t) { $('#app').addEventListener(t, function (e) { if (e.isTrusted) pdSaveSoon(); }, true); });
+  ['input', 'change', 'click'].forEach(function (t) { $('#app').addEventListener(t, function (e) { if (!e.isTrusted) return; if (t !== 'click') S.pdTyped = true; pdSaveSoon(); }, true); });
+  // coming back to the app after a while (it was left open in the background): check for anything left unsaved
+  document.addEventListener('visibilitychange', function () { if (document.hidden) S.hidAt = Date.now(); else if (S.hidAt && Date.now() - S.hidAt > 5 * 60000) nagUnsaved(); });
   window.addEventListener('online', function () { sync(); });
   window.addEventListener('offline', paintSync);
   setInterval(function () { sync(); }, 120000);
@@ -201,7 +203,8 @@ function applyLocal(op, data) {
       if (d.notes != null) { var fi = (data.flavourInfo || []).find(function (x) { return x.name === d.flavour; }); if (fi) fi.notes = d.notes; else (data.flavourInfo = data.flavourInfo || []).push({ name: d.flavour, active: true, type: 'Limited Edition', base: true, notes: d.notes }); }
       data.recipe = (data.recipe || []).filter(function (x) { return x.flavour !== d.flavour; }).concat(d.lines.filter(function (l) { return l.ingredient; }).map(function (l) { return { flavour: d.flavour, ingredient: l.ingredient, amount: Number(l.amount) || 0, per: Number(l.per) || 0, unit: l.unit }; })); break;
     case 'pack': (data.orders || []).forEach(function (o) { if (String(o.no) === String(d.no)) { o.lines = d.lines; o.status = d.done ? 'Packed' : 'Packing'; o.packedBy = d.by; if (d.done) o.packedAt = today(); } }); break;
-    case 'message': data.messages = data.messages || []; upsertBy(data.messages, 'id', { id: d.id, date: today(), from: d.from, to: d.to, text: d.text, remind: d.remind, sent: false }); break;
+    case 'message': { data.messages = data.messages || []; var em = data.messages.find(function (m) { return String(m.id) === String(d.id); });
+      if (em) { em.to = d.to; em.text = d.text; em.remind = d.remind; } else data.messages.push({ id: d.id, date: today(), from: d.from, to: d.to, text: d.text, remind: d.remind, sent: false }); break; }
     case 'delete': {
       var map = { delivery: ['lots', 'id'], pest: ['pest', 'id'], cleaning: ['cleaning', 'id'], batch: ['batches', 'no'], message: ['messages', 'id'] }[d.kind];
       if (map) data[map[0]] = (data[map[0]] || []).filter(function (x) { return String(x[map[1]]) !== String(d.id); });
@@ -228,14 +231,59 @@ function pdFields() {
 }
 function pdSaveSoon() { clearTimeout(pdT); pdT = setTimeout(pdSave, 300); }
 function pdSave() {
-  var n = pdName(); if (!n) return;
+  var n = pdName(); if (!n || !S.pdTyped) return; // nothing typed on this page yet – nothing to keep
   var v = {}; pdFields().forEach(function (p) { var e = p[1]; v[p[0]] = e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? 1 : 0) : e.value; });
   keepDraft(n, { day: today(), at: Date.now(), v: v, meta: S.pdMeta ? S.pdMeta() : null });
+}
+// Anything left unsaved on this tablet, and batches pasteurised on an earlier day that were never recorded as tubbed
+var PAGE_NAMES = { stock: 'Ice cream stock take', temps: 'Temperatures', cleaning: 'Cleaning', pest: 'Pest control', deliveries: 'Delivery', ingstock: 'Stock count – ingredients', packing: 'Shop order packing', packaging: 'Stock count – packaging' };
+function unsavedList() {
+  var out = [], t = today(), here = location.hash || '#home';
+  Object.keys(S.drafts || {}).forEach(function (k) {
+    var d = S.drafts[k]; if (!d || typeof d !== 'object') return;
+    if (k.indexOf('batch:') === 0) {
+      var key = k.slice(6), b = key === 'new' ? null : allBatches().find(function (x) { return bid(x) === key || String(x.no) === key; });
+      if (b && b.upd && !(d._at && d._at >= Date.parse(b.upd))) return; // saved since (here or on another tablet)
+      if (b && b.tub && b.tub < t && !isOwner()) return; // locked now
+      if (key === 'new' && !d.flavour && !d.no) return;
+      out.push(['#batch/' + encodeURIComponent(key), (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : '') + ': changes not saved']);
+    } else if (k.indexOf('page:') === 0) {
+      var h = k.slice(5); if (d.day < addDays(t, -3)) return;
+      out.push(['#' + h, (PAGE_NAMES[h.split('/')[0]] || h) + ' started ' + (d.day === t ? 'today' : nice(d.day)) + ' – not saved']);
+    }
+  });
+  allBatches().filter(function (b) { return b.status === 'Pasteurised' && b.date && b.date < t && b.date >= addDays(t, -21) && !b.trimmed; }).forEach(function (b) {
+    if (!out.some(function (o) { return o[0] === '#batch/' + encodeURIComponent(bid(b)); }))
+      out.push(['#batch/' + encodeURIComponent(bid(b)), 'Batch ' + b.no + ' – ' + b.flavour + ' (made ' + nice(b.date) + ') hasn\'t been recorded as tubbed']);
+  });
+  return out.filter(function (o) { return o[0] !== here; });
+}
+function nagUnsaved() {
+  if (!S.user || !S.data || $('#nag')) return;
+  var list = unsavedList(); if (!list.length) return;
+  var box = document.createElement('div'); box.id = 'nag';
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(20,24,48,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px';
+  box.innerHTML = '<div style="background:#fff;border-radius:16px;max-width:560px;width:100%;padding:20px 22px;box-shadow:0 10px 40px rgba(0,0,0,.3)"><h2 style="margin:0 0 6px">⚠️ Not finished</h2><p class="muted" style="margin:0 0 12px">These were left without being saved. Tap one to finish it.</p><div class="list">' +
+    list.map(function (l) { return '<a class="row" href="' + esc(l[0]) + '" data-nag style="text-decoration:none"><span><b>' + esc(l[1]) + '</b></span><span>›</span></a>'; }).join('') +
+    '</div><p style="margin:14px 0 0;text-align:right"><button class="btn soft" type="button" id="nag_later">Later</button></p></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) { if (e.target.closest('[data-nag]') || e.target.id === 'nag_later' || e.target === box) box.remove(); });
+}
+// a gap that has to be filled before saving: a red note on the page (not a pop-up); it goes once it's fixed and saved
+function mustFix(el, msg) {
+  $$('.mustfix').forEach(function (x) { x.remove(); });
+  var n = document.createElement('div'); n.className = 'mustfix check bad noprint'; n.style.margin = '8px 0'; n.textContent = '⚠ ' + msg;
+  var bar = el && el.closest && el.closest('.bar');
+  if (bar) bar.parentNode.insertBefore(n, bar);
+  else if (el && el.closest) { var at = el.closest('table') || el.closest('label, .f, .tick') || el; at.parentNode.insertBefore(n, at.nextSibling); }
+  else $('#app').insertBefore(n, $('#app').firstChild);
+  n.scrollIntoView({ behavior: 'smooth', block: 'center' }); if (el && el.focus && !bar) el.focus();
+  toast(msg); return false;
 }
 function pdDrop() { clearTimeout(pdT); var n = pdName(); if (n && S.drafts[n]) dropDraft(n); }
 function pdRestore() {
   var n = pdName(), d = n && S.drafts[n]; if (!d) return;
-  if (d.day !== today()) { dropDraft(n); return; }
+  if (d.day < addDays(today(), -3)) { dropDraft(n); return; }
   if (d.meta && S.pdPrep) S.pdPrep(d.meta);
   var touched = [];
   pdFields().forEach(function (p) {
@@ -246,9 +294,10 @@ function pdRestore() {
     e.value = v; e.classList.remove('auto'); touched.push(e);
   });
   if (!touched.length) return;
+  S.pdTyped = true;
   touched.forEach(function (e) { e.dispatchEvent(new Event('input', { bubbles: true })); });
   $('#app').setAttribute('data-dirty', '1');
-  $('#app').insertAdjacentHTML('afterbegin', '<div class="hint noprint" style="margin-bottom:12px">↩️ <b>Carrying on from where you left off</b> – everything typed on this page was kept. <a href="#" id="pd_discard">Start again</a></div>');
+  $('#app').insertAdjacentHTML('afterbegin', '<div class="hint noprint" style="margin-bottom:12px">↩️ <b>Carrying on from where you left off' + (d.day !== today() ? ' (' + esc(nice(d.day)) + ')' : '') + '</b> – everything typed on this page was kept. Check it and save. <a href="#" id="pd_discard">Start again</a></div>');
   $('#pd_discard').onclick = function (ev) { ev.preventDefault(); if (!confirm('Clear everything typed on this page and start again?')) return; dropDraft(n); $('#app').removeAttribute('data-dirty'); route(); };
 }
 
@@ -268,7 +317,8 @@ function route() {
   if (!S.user && parts[0] !== 'who') { location.hash = 'who'; return; }
   var fn = ROUTES[parts[0]] || ROUTES.home;
   if (parts[0] === 'office' && !isOwner() && S.user !== manager()) fn = ROUTES.home;
-  S.pdMeta = S.pdPrep = null;
+  S.pdMeta = S.pdPrep = null; S.pdTyped = false;
+  if (S.user && S.nagFor !== S.user) { S.nagFor = S.user; setTimeout(nagUnsaved, 900); }
   try { fn.apply(null, parts.slice(1).map(decodeURIComponent)); pdRestore(); }
   catch (e) { render('<div class="card"><h2>Something went wrong</h2><p class="muted">' + esc(e.message) + '</p><a class="btn" href="#home">Home</a></div>'); console.error(e); }
 }
@@ -336,9 +386,8 @@ ROUTES.home = function () {
     ['fsc', '🛡️', 'Food safety', 'Temperatures, cleaning & pest control'],
     ['messages', '✉️', 'Messages', 'Notes & reminders'],
     ['records', '🖨️', 'Records', 'View & print']);
-  // Christmas orders: shown until collection day (Jonny keeps it for a week after)
-  var xc = (D().xmas || {}).collection;
-  if (!xc || xc >= today() || (mine && xc >= addDays(today(), -7))) tiles.push(['xmas', '🎄', 'Christmas orders', 'Big tub pre-orders']);
+  // Christmas orders: on everyone's screen while any paid order hasn't been marked as collected
+  if (D().xmas) tiles.push(['xmas', '🎄', 'Christmas orders', 'Big tub pre-orders']);
   if (mine) tiles.push(['hours', '🔒', 'Hours & pay', 'Passcode needed']);
   else if (S.user === manager()) tiles.push(['hours', '🔒', 'Staff hours', 'Passcode needed']);
   if (boss) tiles.push(['weddings', '💍', 'Weddings', 'Tubs out & in']);
@@ -362,7 +411,7 @@ ROUTES.home = function () {
   render('<h1>Hello ' + esc(S.user.split(' ')[0]) + '</h1>' +
     (unsent && !navigator.onLine ? '<div class="due"><span>📶</span><span>' + unsent + ' record' + (unsent > 1 ? 's are' : ' is') + ' saved on this device and will send when there\'s internet.</span></div>' : '') +
     fsBtn + prodAlerts() + checksAlert() + xmasAlert() + alerts +
-    myMessages().map(function (m) { return '<div class="due" style="background:#eef0f8;border-color:#c9cde3;color:#1c2140"><span>✉️</span><span style="flex:1"><b>' + esc(m.from) + (m.to === 'Everyone' ? ' (to everyone)' : '') + ':</b> ' + esc(m.text) + ' <span class="muted small">' + esc(short(m.remind || m.date)) + '</span></span><button class="btn soft sm" data-seen="' + esc(m.id) + '">✓ Seen</button></div>'; }).join('') +
+    myMessages().map(function (m) { return '<div class="due" style="background:#eef0f8;border-color:#c9cde3;color:#1c2140"><span>✉️</span><span style="flex:1"><b>' + esc(m.from) + (m.to === 'Everyone' ? ' (to everyone)' : '') + ':</b> ' + esc(m.text) + ' <span class="muted small">' + esc(short(m.remind || m.date)) + '</span></span><button class="btn soft sm" data-seen="' + esc(msgKey(m)) + '">✓ Seen</button></div>'; }).join('') +
     todoHtml(due, links) +
     '<div class="tiles" style="margin-top:14px">' + tiles.map(function (t) {
       return '<a class="tile' + (t[4] ? ' dark' : '') + '" href="#' + t[0] + '"><span class="ic">' + t[1] + '</span><span><b>' + esc(t[2]) + '</b><br><small>' + esc(t[3]) + '</small></span></a>';
@@ -387,13 +436,15 @@ function todoHtml(due, links) {
   return '<div class="card" style="margin-top:6px"><h2 style="margin-bottom:6px">📋 To do</h2><div class="list">' + items.join('') + '</div></div>';
 }
 // Notes for the person using the app: to them by first name, to Both (Jonny & Paul) or to Everyone, from the last 14 days
+// a message counts as seen for the words it had – if it's edited afterwards it shows again
+function msgKey(m) { var h = 0, t = String(m.text || ''); for (var i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return m.id + ':' + h; }
 function myMessages() {
   var first = (S.user || '').split(' ')[0].toLowerCase(), seen = load('dk_seen', []), t = today(), from = addDays(t, -14);
   var boss = S.user === owner() || S.user === manager();
   return (D().messages || []).filter(function (m) {
     var to = String(m.to || '').toLowerCase(), when = m.remind || m.date;
     var mine = to === 'everyone' || to === first || (boss && /both|all/.test(to));
-    return mine && seen.indexOf(m.id) < 0 && when <= t && when >= from && String(m.from || '').toLowerCase() !== (S.user || '').toLowerCase();
+    return mine && seen.indexOf(m.id) < 0 && seen.indexOf(msgKey(m)) < 0 && when <= t && when >= from && String(m.from || '').toLowerCase() !== (S.user || '').toLowerCase();
   }).slice(-6).reverse();
 }
 
@@ -789,7 +840,7 @@ ROUTES.batch = function (no) {
     if (!g.flavour) return toast('Choose the flavour');
     if (!g.no) return toast('Enter the batch number');
     var part = (g.lines || []).filter(function (l) { return l.useBy && !/^\d{4}-\d{2}-\d{2}$/.test(String(l.useBy).trim()); });
-    if (part.length && !confirm('These best before dates aren\'t full dates (day, month and year):\n\n' + part.map(function (l) { return '• ' + l.ingredient + ': "' + l.useBy + '"'; }).join('\n') + '\n\nTap OK to save anyway, or Cancel to correct them (write them like 2027-10-20).')) return;
+    if (part.length) return mustFix($('#b_lines'), 'Best before dates need the day, month and year (like 2027-10-20) – tap Edit and correct: ' + part.map(function (l) { return l.ingredient + ' "' + l.useBy + '"'; }).join(', '));
     // a batch number already used by another record: the two (or more) are one production run
     var joinMates = runMates(g.no, myId), wasShared = mates.length > 0 && String(g.no).trim() === String(x.no).trim();
     if (joinMates.length && !wasShared) {
@@ -803,7 +854,7 @@ ROUTES.batch = function (no) {
     if (bt.length) { bt[0].focus(); return toast('Count small tubs in whole or half trays (e.g. 31 or 31.5)'); }
     var probs = check();
     if (probs.length && !confirm('Pasteurisation is outside the limits:\n\n• ' + probs.join('\n• ') + '\n\nIs this correct? Press OK to save it as it is, or Cancel to go back and fix a typing mistake.')) return;
-    if (g.tub && !g.label && !confirm('Labels not ticked as checked. Save anyway?')) return;
+    if (g.tub && !g.label) { if (!isOwner()) return mustFix($('#b_label'), 'Check the labels (flavour, batch number, best before, allergens) and tick the box before saving the tubbing.'); if (!confirm('Labels not ticked as checked. Save anyway?')) return; }
     delete g._at;
     record('batch', g, 'Batch ' + g.no + ' saved');
     dropDraft('batch:' + no);
@@ -1070,7 +1121,7 @@ ROUTES.deliveries = function () {
     var isNewIng = !ings.some(function (i) { return i.name.toLowerCase() === item.toLowerCase(); });
     if (isNewIng && !confirm('"' + item + '" isn\'t on the ingredient list yet. Add it as a new item?')) return;
     var t = num(val('d_temp'));
-    if (/milk|cream/i.test(item) && t === '' && !confirm('No temperature entered for a chilled item. Save anyway?')) return;
+    if (/milk|cream/i.test(item) && t === '') return mustFix($('#d_temp'), 'Take the temperature of ' + item + ' and enter it before saving.');
     if (!bbOk([{ name: item, bb: val('d_use') }])) return;
     var psz = num(val('d_psize')), pks = num(val('d_packs'));
     if (psz === '' && pks === '') { $('#d_psize').focus(); return toast('Put in the pack size and how many packs'); }
@@ -1596,7 +1647,7 @@ ROUTES.packing = function (no) {
   });
   function savePack(done) {
     if (!val('k_by')) return toast('Who packed it?');
-    if (done && lines.some(function (l) { return !l.batch; }) && !confirm('Some lines have no batch number. Mark as packed anyway?')) return;
+    if (done && lines.some(function (l) { return !l.batch; })) return mustFix($('#k_done'), 'Every line needs a batch number before the order can be marked as packed (' + lines.filter(function (l) { return !l.batch; }).map(function (l) { return l.flavour + (l.size === 'large' ? ' big' : ' small'); }).join(', ') + '). Tap Save to finish it later.');
     record('pack', { no: o.no, lines: lines, done: done, by: val('k_by') }, done ? 'Order marked as packed' : 'Saved');
     location.hash = 'packing';
   }
@@ -1611,12 +1662,24 @@ ROUTES.messages = function () {
     '<div class="grid2">' + field('To', sel('m_to', [{ v: 'Jonny', t: 'Jonny' }, { v: 'Paul', t: 'Paul' }, { v: 'Both', t: 'Jonny & Paul' }, { v: 'Everyone', t: 'Everyone (shows on everyone\'s home screen)' }].concat(S.user === manager() || isOwner() ? [{ v: 'Jonny\'s to do', t: 'Jonny\'s to-do list (only Jonny sees it)' }] : []), S.user.indexOf('Jonny') === 0 ? 'Paul' : 'Jonny')) +
     field('Send it on (leave empty to send now)', inp('m_when', '', 'date')) + '</div>' +
     field('Message', '<textarea id="m_text" placeholder="e.g. Running low on large tubs – order more"></textarea>') +
-    '<button class="btn" id="m_send">Send</button></div>' +
+    '<button class="btn" id="m_send">Send</button> <button class="btn soft" id="m_cancel" type="button" style="display:none">Cancel</button> <button class="btn soft" id="m_del" type="button" style="display:none">Delete message</button><p class="muted small" id="m_editnote" style="display:none">Changing a message updates it in the app. If it has already been emailed, the email isn\'t sent again.</p></div>' +
     '<div class="card"><h2>Sent</h2>' + (msgs.map(function (m) {
-      return '<div class="row"><span><b>' + esc(m.from) + ' → ' + esc(m.to) + '</b> <span class="muted small">' + esc(nice(m.date)) + '</span><br>' + esc(m.text) + '</span><span class="pill' + (m.sent ? ' ok">sent' : ' warn">' + (m.remind ? 'on ' + esc(short(m.remind)) : 'sending')) + '</span></div>';
+      var canEdit = (m.from === S.user || isOwner()) && !/to.?do/i.test(m.to || '');
+      return '<div class="row"><span><b>' + esc(m.from) + ' → ' + esc(m.to) + '</b> <span class="muted small">' + esc(nice(m.date)) + '</span><br>' + esc(m.text) + '</span><span style="display:flex;gap:6px;align-items:center">' + (canEdit ? '<button class="btn soft sm" type="button" data-medit="' + esc(m.id) + '">✏️ Edit</button>' : '') + '<span class="pill' + (m.sent ? ' ok">sent' : ' warn">' + (m.remind ? 'on ' + esc(short(m.remind)) : 'sending')) + '</span></span></div>';
     }).join('') || '<p class="muted">No messages yet.</p>') + '</div>');
+  var editing = null;
+  $$('[data-medit]').forEach(function (b) { b.onclick = function () {
+    var m = msgs.find(function (x) { return String(x.id) === b.dataset.medit; }); if (!m) return; editing = m;
+    if (!Array.prototype.some.call($('#m_to').options, function (o) { return o.value === m.to; })) $('#m_to').insertAdjacentHTML('beforeend', '<option>' + esc(m.to) + '</option>');
+    $('#m_to').value = m.to; $('#m_when').value = m.sent ? '' : (m.remind || ''); $('#m_text').value = m.text || '';
+    $('#m_send').textContent = 'Save changes'; $('#m_cancel').style.display = $('#m_del').style.display = $('#m_editnote').style.display = '';
+    $('#app h2').textContent = 'Edit message'; window.scrollTo({ top: 0, behavior: 'smooth' }); $('#m_text').focus();
+  }; });
+  $('#m_cancel').onclick = function () { route(); };
+  $('#m_del').onclick = function () { if (!editing || !confirm('Delete this message?')) return; record('delete', { kind: 'message', id: editing.id }, 'Message deleted'); route(); };
   $('#m_send').onclick = function () {
     if (!val('m_text')) return toast('Write a message first');
+    if (editing) { record('message', { id: editing.id, from: editing.from, to: val('m_to'), text: val('m_text'), remind: val('m_when') }, 'Message updated'); route(); return; }
     record('message', { id: uid(), from: S.user, to: val('m_to'), text: val('m_text'), remind: val('m_when') }, /to do/i.test(val('m_to')) ? 'Added to Jonny\'s to-do list' : val('m_when') ? 'Reminder set for ' + short(val('m_when')) : (navigator.onLine ? 'Message sent' : 'Will send when back online'));
     route();
   };
@@ -1684,7 +1747,7 @@ ROUTES.recipes = function (f) {
   if ($('#r_save')) $('#r_save').onclick = function () {
     var ls = lines.filter(function (l) { return l.ingredient; }).map(function (l) { return { ingredient: l.ingredient, amount: num(l.amount) === '' ? 0 : num(l.amount), unit: l.unit, per: num(l.per) || base }; });
     if (!ls.length) return toast('Add at least one ingredient');
-    if (ls.some(function (l) { return !l.amount; }) && !confirm('Some ingredients have no amount. Save anyway?')) return;
+    if (ls.some(function (l) { return !l.amount; })) return mustFix($('#r_save'), 'Put in an amount for every ingredient (' + ls.filter(function (l) { return !l.amount; }).map(function (l) { return l.ingredient; }).join(', ') + ') – or remove the line.');
     var notes = f === BASE ? null : val('r_notes');
     if (mine) {
       if (f === BASE && !confirm('Change the base mix for every flavour?')) return;
@@ -2854,7 +2917,7 @@ ROUTES.packaging = function () {
     });
     $$('tr.newpack').forEach(function (tr) { var n = tr.querySelector('[data-k=name]').value.trim(); if (!n) return; var bx = num(tr.querySelector('[data-k=boxes]').value), pb = num(tr.querySelector('[data-k=pb]').value); counts.push({ item: n, group: tr.querySelector('[data-k=group]').value.trim() || 'Other', unit: 'units', boxes: bx === '' ? 0 : bx, perBox: pb, qty: pb && bx !== '' ? Math.round(bx * pb) : '' }); });
     if (!counts.length) return toast('Nothing counted yet');
-    if (counts.some(function (c) { return c.boxes !== undefined && c.boxes !== '' && !c.perBox; }) && !confirm('Some groups have no "in a box" number, so only the boxes will be saved. Save anyway?')) return;
+    if (counts.some(function (c) { return c.boxes !== undefined && c.boxes !== '' && !c.perBox; })) return mustFix($('#g_save'), 'Fill in how many are "in a box" for: ' + counts.filter(function (c) { return c.boxes !== undefined && c.boxes !== '' && !c.perBox; }).map(function (c) { return c.item; }).join(', ') + '.');
     record('packStock', { id: uid(), date: val('g_date'), by: val('g_by'), counts: counts }, 'Packaging count saved');
     location.hash = 'home';
   };
