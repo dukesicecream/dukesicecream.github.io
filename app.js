@@ -57,6 +57,7 @@ function boot() {
   restoreSession();
   S.queue = load(LS.queue, []);
   S.drafts = load(LS.drafts, {});
+  S.dev = localStorage.getItem('dk_dev') || ''; if (!S.dev) { S.dev = 'T' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); localStorage.setItem('dk_dev', S.dev); }
   S.role = S.data && S.data._role || '';
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
   $('#who').onclick = function () { location.hash = 'who'; };
@@ -117,6 +118,7 @@ function record(type, data, msg) {
 function sync(manual) {
   paintSync();
   if (!S.key) return;
+  try { backupDrafts(); } catch (e) { console.error(e); }
   if (S.syncing || !navigator.onLine) { if (manual && !navigator.onLine) toast('No internet here – everything is kept on this device'); return; }
   S.syncing = true; paintSync();
   var batch = S.queue.slice(0, 25);
@@ -214,8 +216,57 @@ function applyLocal(op, data) {
 }
 
 /* ---------- drafts: half-filled forms survive the app closing ---------- */
-function keepDraft(name, obj) { S.drafts[name] = obj; save(LS.drafts, S.drafts); }
-function dropDraft(name) { delete S.drafts[name]; save(LS.drafts, S.drafts); }
+function keepDraft(name, obj) {
+  var old = S.drafts[name];
+  if (obj && typeof obj === 'object') { if (!obj._by) obj._by = (old && old._by) || S.user; if (old && old.rid) obj.rid = old.rid; if (old && old.bk) obj.bk = old.bk; }
+  S.drafts[name] = obj; save(LS.drafts, S.drafts);
+}
+function dropDraft(name) {
+  var old = S.drafts[name];
+  if (old && typeof old === 'object' && (old.bk || old.rid)) quietOp('draftDone', { id: old.rid || S.dev + ':' + name }); // take the backed-up copy off the "Not finished" list
+  delete S.drafts[name]; save(LS.drafts, S.drafts);
+}
+// sent to Google only (nothing changes on this tablet) – used for the backups of unsaved work
+function quietOp(type, data) { S.queue.push({ id: uid(), type: type, by: S.user, at: new Date().toISOString(), data: data }); save(LS.queue, S.queue); }
+function draftAt(d) { return (d && (d.at || d._at)) || 0; }
+function draftLabel(k, d) {
+  if (k.indexOf('batch:') === 0) { var key = k.slice(6), b = key === 'new' ? null : allBatches().find(function (x) { return bid(x) === key || String(x.no) === key; });
+    return (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : ''); }
+  var h = k.slice(5); return PAGE_NAMES[h.split('/')[0]] || h;
+}
+// Unsaved work left for 2 hours is backed up to the Google Sheet ("Not finished" tab), so it isn't only on this tablet.
+// Jonny and Paul see it on their home screen and can finish it on any tablet.
+var BACKUP_AFTER = 2 * 3600 * 1000;
+function backupDrafts() {
+  if (!S.user || !S.data) return;
+  var changed = false, list = D().unfinished, dataAt = D().at ? new Date(D().at).getTime() : 0;
+  Object.keys(S.drafts || {}).forEach(function (k) {
+    var d = S.drafts[k]; if (!d || typeof d !== 'object' || !/^(batch|page):/.test(k)) return;
+    var at = draftAt(d), id = d.rid || S.dev + ':' + k; if (!at) return;
+    if (k === 'batch:new' && !d.flavour && !d.no) return;
+    // finished on another tablet (its backup has gone from the list since this one was sent)
+    if (d.bk && Array.isArray(list) && dataAt > d.bk + 60000 && !list.some(function (u) { return u.id === id; }) && !S.queue.some(function (o) { return o.data && o.data.id === id; })) { delete S.drafts[k]; changed = true; return; }
+    if (Date.now() - at < BACKUP_AFTER || (d.bk && d.bk >= at)) return;
+    quietOp('draft', { id: id, page: k, label: draftLabel(k, d), by: d._by || S.user, day: d.day || iso(new Date(at)), at: at, draft: d });
+    d.bk = Date.now(); changed = true;
+  });
+  if (changed) save(LS.drafts, S.drafts);
+}
+// backed-up work from other tablets (for Jonny and Paul)
+function remoteUnfinished() {
+  if (!(isOwner() || S.user === manager())) return [];
+  return (D().unfinished || []).filter(function (u) { var mine = S.drafts[u.page]; return u.id.indexOf(S.dev + ':') !== 0 && !(mine && mine.rid === u.id); });
+}
+function resumeRoute(id) {
+  var u = (D().unfinished || []).find(function (x) { return x.id === id; });
+  if (!u || !u.draft) { toast('That has already been finished'); location.hash = 'home'; return; }
+  var local = S.drafts[u.page];
+  if (local && draftAt(local) > draftAt(u.draft) && !confirm('This tablet has a newer copy of ' + u.label + '. Replace it with the copy from ' + (u.by || 'the other tablet') + '?')) { location.hash = u.page.indexOf('batch:') === 0 ? 'batch/' + u.page.slice(6) : u.page.slice(5); return; }
+  var d = Object.assign({}, u.draft, { rid: u.id, bk: Date.now() });
+  if (u.page.indexOf('page:') === 0) d.day = d.day || u.day;
+  S.drafts[u.page] = d; save(LS.drafts, S.drafts);
+  location.hash = u.page.indexOf('batch:') === 0 ? 'batch/' + u.page.slice(6) : u.page.slice(5);
+}
 // Long forms (stock take, temperatures, cleaning, deliveries, counts…) are kept on this tablet as they're typed,
 // so a refresh, a crash or a flat battery doesn't lose anything. Kept for the same day only; cleared when the page is saved.
 var PAGE_DRAFT = { stock: 1, temps: 1, cleaning: 1, pest: 1, deliveries: 1, ingstock: 1, packing: 1, packaging: 1 }, pdT = null;
@@ -248,7 +299,7 @@ function unsavedList() {
       if (key === 'new' && !d.flavour && !d.no) return;
       out.push(['#batch/' + encodeURIComponent(key), (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : '') + ': changes not saved']);
     } else if (k.indexOf('page:') === 0) {
-      var h = k.slice(5); if (d.day < addDays(t, -3)) return;
+      var h = k.slice(5);
       out.push(['#' + h, (PAGE_NAMES[h.split('/')[0]] || h) + ' started ' + (d.day === t ? 'today' : nice(d.day)) + ' – not saved']);
     }
   });
@@ -256,6 +307,7 @@ function unsavedList() {
     if (!out.some(function (o) { return o[0] === '#batch/' + encodeURIComponent(bid(b)); }))
       out.push(['#batch/' + encodeURIComponent(bid(b)), 'Batch ' + b.no + ' – ' + b.flavour + ' (made ' + nice(b.date) + ') hasn\'t been recorded as tubbed']);
   });
+  remoteUnfinished().forEach(function (u) { out.push(['#resume/' + encodeURIComponent(u.id), u.label + ' – started by ' + (u.by || '?') + ' ' + (u.day === t ? 'today' : nice(u.day)) + ', not saved']); });
   return out.filter(function (o) { return o[0] !== here; });
 }
 function nagUnsaved() {
@@ -283,7 +335,6 @@ function mustFix(el, msg) {
 function pdDrop() { clearTimeout(pdT); var n = pdName(); if (n && S.drafts[n]) dropDraft(n); }
 function pdRestore() {
   var n = pdName(), d = n && S.drafts[n]; if (!d) return;
-  if (d.day < addDays(today(), -3)) { dropDraft(n); return; }
   if (d.meta && S.pdPrep) S.pdPrep(d.meta);
   var touched = [];
   pdFields().forEach(function (p) {
@@ -370,6 +421,7 @@ function ownerIdle() {
   if (!S.oWatch) { S.oWatch = true; ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, function () { if (S.user === owner()) ownerIdle(); }, true); }); }
 }
 
+ROUTES.resume = resumeRoute;
 ROUTES.home = function () {
   var due = (D().due || []).filter(function (x) { return !x.hidden; });
   var links = { temps: 'temps', pest: 'pest', stock: 'stock', pack: 'packing' };
@@ -410,7 +462,8 @@ ROUTES.home = function () {
   var fsBtn = fs.length ? big('🛡️', 'Food safety checks', fs.length + ' to do: ' + fs.map(function (o) { return o[3]; }).join(' · '), '#fsc', 'Start') : '';
   render('<h1>Hello ' + esc(S.user.split(' ')[0]) + '</h1>' +
     (unsent && !navigator.onLine ? '<div class="due"><span>📶</span><span>' + unsent + ' record' + (unsent > 1 ? 's are' : ' is') + ' saved on this device and will send when there\'s internet.</span></div>' : '') +
-    fsBtn + prodAlerts() + checksAlert() + xmasAlert() + alerts +
+    fsBtn + remoteUnfinished().map(function (u) { return big('⏳', 'Not finished: ' + u.label, 'Started by ' + (u.by || '?') + ' · ' + (u.day === today() ? 'today' : nice(u.day)) + ' · never saved – tap to check it and save', '#resume/' + encodeURIComponent(u.id), 'Finish it'); }).join('') +
+    prodAlerts() + checksAlert() + xmasAlert() + alerts +
     myMessages().map(function (m) { return '<div class="due" style="background:#eef0f8;border-color:#c9cde3;color:#1c2140"><span>✉️</span><span style="flex:1"><b>' + esc(m.from) + (m.to === 'Everyone' ? ' (to everyone)' : '') + ':</b> ' + esc(m.text) + ' <span class="muted small">' + esc(short(m.remind || m.date)) + '</span></span><button class="btn soft sm" data-seen="' + esc(msgKey(m)) + '">✓ Seen</button></div>'; }).join('') +
     todoHtml(due, links) +
     '<div class="tiles" style="margin-top:14px">' + tiles.map(function (t) {
