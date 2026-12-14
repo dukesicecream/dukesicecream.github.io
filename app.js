@@ -332,15 +332,13 @@ ROUTES.home = function () {
     ['deliveries', '🚚', 'Deliveries in', 'Goods received'],
     ['packing', '🧾', 'Shop orders', 'Pack & record batches'],
     ['stock', '🍨', 'Ice cream stock', 'Every Saturday'],
-    ['packaging', '📦', 'Packaging stock', 'Lids, tubs & labels'],
-    ['ingstock', '🥄', 'Ingredient stock', 'Count dry goods'],
-    ['fsc', '🛡️', 'Food safety checks', 'Temps, cleaning & more'],
-    ['temps', '🌡️', 'Temperatures', 'Filled in ready to check'],
-    ['cleaning', '🧽', 'Cleaning', 'Daily · weekly · monthly'],
-    ['pest', '🐭', 'Pest control', 'Monthly check'],
+    ['ingstock', '📦', 'Stock counts', 'Ingredients, cleaning & packaging'],
+    ['fsc', '🛡️', 'Food safety', 'Temperatures, cleaning & pest control'],
     ['messages', '✉️', 'Messages', 'Notes & reminders'],
-    ['records', '🖨️', 'Records', 'View & print'],
-    ['xmas', '🎄', 'Christmas orders', 'Big tub pre-orders']);
+    ['records', '🖨️', 'Records', 'View & print']);
+  // Christmas orders: shown until collection day (Jonny keeps it for a week after)
+  var xc = (D().xmas || {}).collection;
+  if (!xc || xc >= today() || (mine && xc >= addDays(today(), -7))) tiles.push(['xmas', '🎄', 'Christmas orders', 'Big tub pre-orders']);
   if (mine) tiles.push(['hours', '🔒', 'Hours & pay', 'Passcode needed']);
   else if (S.user === manager()) tiles.push(['hours', '🔒', 'Staff hours', 'Passcode needed']);
   if (boss) tiles.push(['weddings', '💍', 'Weddings', 'Tubs out & in']);
@@ -597,13 +595,16 @@ function tubRow(title, parts, totId, word) {
 function tubTot(k) {
   var g = function (id) { var e = document.getElementById(id); return e && e.value !== '' && !isNaN(Number(e.value)) ? Number(e.value) : null; };
   var per = setN('Small tubs per tray', 48), v;
-  if (k === 's') { var t = g('b_strays'), l = g('b_sloose'); if (t == null && l == null) return ''; return (t || 0) * per + (l || 0); }
+  if (k === 's') { var t = g('b_strays'); return t == null ? '' : Math.round(t * per); }
   var h = g('b_' + k + 'high'), s = g('b_' + k + 'stacks'), o = g('b_' + k + 'odd');
   if (k === 'l') { var w = g('b_lwide'), ln = g('b_llong'); s = w == null && ln == null ? null : (w == null ? 1 : w) * (ln == null ? 1 : ln); }
   if (h == null && s == null && o == null) return '';
   return (h || 0) * (s || 0) + (o || 0);
 }
-function tubDetail() { var o = {}, w = num(val('b_lwide')), ln = num(val('b_llong')); o.lStacks = w === '' && ln === '' ? '' : (w === '' ? 1 : w) * (ln === '' ? 1 : ln); [['sTrays', 'b_strays'], ['sLoose', 'b_sloose'], ['lHigh', 'b_lhigh'], ['lWide', 'b_lwide'], ['lLong', 'b_llong'], ['lOdd', 'b_lodd'], ['nHigh', 'b_nhigh'], ['nStacks', 'b_nstacks'], ['nOdd', 'b_nodd']].forEach(function (p) { o[p[0]] = num(val(p[1])); }); return o; }
+// small tubs are counted in trays only – whole or half trays (older records with loose tubs are turned into trays)
+function trayCount(tc) { var per = setN('Small tubs per tray', 48), t = tc.sTrays, l = tc.sLoose; if ((t === '' || t == null) && (l === '' || l == null)) return ''; return r2((Number(t) || 0) + (Number(l) || 0) / per, 2); }
+function badTrays(els) { return els.filter(function (e) { var v = String(e.value).trim(); return v !== '' && v !== String(e.defaultValue).trim() && (isNaN(Number(v)) || Number(v) < 0 || Math.round(Number(v) * 2) !== Number(v) * 2); }); }
+function tubDetail() { var o = {}, w = num(val('b_lwide')), ln = num(val('b_llong')); o.lStacks = w === '' && ln === '' ? '' : (w === '' ? 1 : w) * (ln === '' ? 1 : ln); [['sTrays', 'b_strays'], ['lHigh', 'b_lhigh'], ['lWide', 'b_lwide'], ['lLong', 'b_llong'], ['lOdd', 'b_lodd'], ['nHigh', 'b_nhigh'], ['nStacks', 'b_nstacks'], ['nOdd', 'b_nodd']].forEach(function (p) { o[p[0]] = num(val(p[1])); }); return o; }
 function showTubs() { [['s', 'b_stot'], ['l', 'b_ltot'], ['n', 'b_ntot']].forEach(function (p) { var t = tubTot(p[0]); $('#' + p[1]).textContent = t === '' ? '–' : t; }); }
 function batchRow(b) {
   var st = b.status === 'Pasteurised' ? '<span class="pill warn">To tub</span>' : b.status === 'Finished' ? '<span class="pill">Sold out</span>' : '<span class="pill ok">' + esc(b.status || 'Tubbed') + '</span>';
@@ -678,7 +679,7 @@ ROUTES.batch = function (no) {
     '<div class="grid2">' +
     field('Date tubbed', inp('b_tub', x.tub, 'date')) +
     field('Tubbed by', staffSel('b_tby', x.tby || '')) + '</div>' +
-    tubRow('Small tubs (150ml)', [['b_strays', tc.sTrays, 'full trays'], '× ' + setN('Small tubs per tray', 48) + ' in a tray  +', ['b_sloose', tc.sLoose, 'loose tubs']], 'b_stot', 'small tubs') +
+    tubRow('Small tubs (150ml)', [['b_strays', trayCount(tc), 'trays (½ = 0.5)'], '× ' + setN('Small tubs per tray', 48) + ' in a tray'], 'b_stot', 'small tubs') +
     tubRow('Big tubs (500ml)', [['b_lwide', tc.lWide != null ? tc.lWide : tc.lStacks, 'stacks wide'], '×', ['b_llong', tc.lLong, 'stacks long'], '×', ['b_lhigh', tc.lHigh, 'tubs high'], '+', ['b_lodd', tc.lOdd, 'odd tubs']], 'b_ltot', 'big tubs') +
     '<div class="grid2" style="margin-top:12px">' + field('Number of Napolis', inp('b_nodd', x.napolis !== '' && x.napolis != null ? x.napolis : (tc.nOdd == null ? '' : tc.nOdd), 'number')) + '</div><span id="b_ntot" hidden></span>' +
     '<div class="grid2" style="margin-top:12px">' + field('Weight of a filled small tub (g)', inp('b_sw', x.sw, 'number')) + field('Weight of a filled big tub (g)', inp('b_lw', x.lw, 'number')) + '</div>' +
@@ -751,13 +752,13 @@ ROUTES.batch = function (no) {
   function otherRow(o) {
     return '<div class="b_oth" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin:6px 0;padding:8px;border:1px solid #e6dfd0;border-radius:10px">' +
       '<label class="f" style="flex:1 1 180px;margin:0">Flavour<input data-ok="flavour" list="dl_ofl" value="' + esc(o.flavour || '') + '" placeholder="Type or choose"></label>' +
-      '<label class="f" style="width:100px;margin:0">Small tubs<input data-ok="small" type="number" min="0" inputmode="numeric" value="' + esc(o.small || '') + '"></label>' +
+      '<label class="f" style="width:110px;margin:0">Small (trays)<input data-ok="small" type="number" min="0" step="0.5" inputmode="decimal" value="' + esc(o.small ? r2(o.small / setN('Small tubs per tray', 48), 2) : '') + '"></label>' +
       '<label class="f" style="width:100px;margin:0">Big tubs<input data-ok="large" type="number" min="0" inputmode="numeric" value="' + esc(o.large || '') + '"></label>' +
       '<label class="f" style="width:100px;margin:0">Napolis<input data-ok="napolis" type="number" min="0" inputmode="numeric" value="' + esc(o.napolis || '') + '"></label>' +
       '<button class="btn soft sm noprint" type="button" data-odel>✕</button></div>';
   }
   function readOthers() { return $$('#b_others .b_oth').map(function (r) { var g = function (k) { return String(r.querySelector('[data-ok=' + k + ']').value).trim(); };
-    return { flavour: g('flavour'), small: num(g('small')), large: num(g('large')), napolis: num(g('napolis')) }; }).filter(function (o) { return o.flavour && (o.small || o.large || o.napolis); }); }
+    return { flavour: g('flavour'), small: g('small') === '' ? '' : Math.round(Number(g('small')) * setN('Small tubs per tray', 48)), large: num(g('large')), napolis: num(g('napolis')) }; }).filter(function (o) { return o.flavour && (o.small || o.large || o.napolis); }); }
   $('#b_others').innerHTML = '<datalist id="dl_ofl">' + otherFl.map(function (f) { return '<option value="' + esc(f) + '">'; }).join('') + '</datalist>' + others.map(otherRow).join('');
   $('#b_addother').onclick = function () { $('#b_others').insertAdjacentHTML('beforeend', otherRow({})); dirty(); };
   $('#b_others').addEventListener('click', function (e) { var d = e.target.closest('[data-odel]'); if (d) { d.closest('.b_oth').remove(); dirty(); } });
@@ -779,7 +780,7 @@ ROUTES.batch = function (no) {
   $('#b_edit').onclick = function () { editing = !editing; this.textContent = editing ? '✓ Done' : '✏️ Edit'; $('#b_editbtns').style.display = editing ? '' : 'none'; drawLines(); };
   $('#b_add').onclick = function () { lines.push({ ingredient: '', qty: '', unit: '', batch: '', useBy: '', _manual: true }); drawLines(); };
   $('#b_recalc').onclick = function () { recalc(); dirty(); };
-  ['b_strays', 'b_sloose', 'b_lhigh', 'b_lwide', 'b_llong', 'b_lodd', 'b_nodd'].forEach(function (id) { $('#' + id).addEventListener('input', showTubs); }); showTubs();
+  ['b_strays', 'b_lhigh', 'b_lwide', 'b_llong', 'b_lodd', 'b_nodd'].forEach(function (id) { $('#' + id).addEventListener('input', showTubs); }); showTubs();
   $('#b_startnow').onclick = function () { var d = new Date(); $('#b_start').value = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); dirty(); };
   $('#b_tubnow').onclick = function () { $('#b_tub').value = today(); if (!val('b_tby')) $('#b_tby').value = S.user; dirty(); };
   if ($('#discard')) $('#discard').onclick = function (ev) { ev.preventDefault(); dropDraft('batch:' + no); route(); };
@@ -798,6 +799,8 @@ ROUTES.batch = function (no) {
     var badOther = (g.others || []).find(function (o) { return o.flavour === g.flavour; });
     if (badOther) return toast(g.flavour + ' is this batch\'s own flavour – put its tubs in the boxes above');
     if ((g.large !== '' || g.small !== '' || g.napolis !== '') && !g.tub) g.tub = today();
+    var bt = badTrays($$('#b_strays, #b_others [data-ok=small]'));
+    if (bt.length) { bt[0].focus(); return toast('Count small tubs in whole or half trays (e.g. 31 or 31.5)'); }
     var probs = check();
     if (probs.length && !confirm('Pasteurisation is outside the limits:\n\n• ' + probs.join('\n• ') + '\n\nIs this correct? Press OK to save it as it is, or Cancel to go back and fix a typing mistake.')) return;
     if (g.tub && !g.label && !confirm('Labels not ticked as checked. Save anyway?')) return;
@@ -853,7 +856,9 @@ ROUTES.fsc = function () {
   var list = fscDue();
   render(back() + '<h1>🛡️ Food safety checks</h1>' + (list.length ? '<p class="muted">Everything is filled in or ticked ready. Check it, correct anything that\'s wrong and save – the next one opens by itself.</p><div class="card"><div class="list">' +
     list.map(function (o) { return '<a class="row" href="#' + o[1] + '" style="text-decoration:none"><span style="display:flex;gap:10px;align-items:center"><span style="font-size:22px">' + o[2] + '</span><span><b>' + esc(o[3]) + '</b><br><span class="muted small">' + esc(o[4]) + '</span></span></span><span>›</span></a>'; }).join('') +
-    '</div></div><a class="btn" href="#' + list[0][1] + '">Start</a>' : '<div class="card center"><h2>✅ All done</h2><p class="muted">Nothing needs filling in right now.</p></div>'));
+    '</div></div><a class="btn" href="#' + list[0][1] + '">Start</a>' : '<div class="card center"><h2>✅ All done</h2><p class="muted">Nothing needs filling in right now.</p></div>') +
+    '<div class="card"><h2>All food safety records</h2><div class="list">' + [['temps', '🌡️', 'Temperatures', 'Fridges & freezers'], ['cleaning', '🧽', 'Cleaning', 'Daily · weekly · monthly'], ['pest', '🐭', 'Pest control', 'Monthly check'], ['deliveries', '🚚', 'Deliveries in', 'Delivery temperatures & batch numbers']].map(function (o) {
+      return '<a class="row" href="#' + o[0] + '" style="text-decoration:none"><span style="display:flex;gap:10px;align-items:center"><span style="font-size:22px">' + o[1] + '</span><span><b>' + o[2] + '</b><br><span class="muted small">' + o[3] + '</span></span></span><span>›</span></a>'; }).join('') + '</div></div>');
 };
 function initials(name) { return String(name || '').split(/\s+/).filter(Boolean).map(function (w) { return w[0].toUpperCase(); }).join(''); }
 
@@ -1235,7 +1240,7 @@ ROUTES.stock = function (editDay) {
     return '<div class="s_nf" style="border:1px solid #e6dfd0;border-radius:12px;padding:10px 12px;margin-bottom:10px">' +
       '<div class="grid2">' + field('Flavour name', '<input data-nf="name" autocomplete="off" placeholder="e.g. Christmas Pudding">') + field('Batch no', '<input data-nf="batch" autocomplete="off">') +
       field('Best before', '<input data-nf="bb" type="date">') + '<div></div>' +
-      field('Small tubs', '<input data-nf="small" type="number" min="0" step="1" inputmode="numeric">') + field('Big tubs', '<input data-nf="large" type="number" min="0" step="1" inputmode="numeric">') + '</div>' +
+      field('Small tubs (trays, ½ = 0.5)', '<input data-nf="small" type="number" min="0" step="0.5" inputmode="decimal">') + field('Big tubs', '<input data-nf="large" type="number" min="0" step="1" inputmode="numeric">') + '</div>' +
       '<button class="btn soft sm" type="button" data-nfdel>✕ Remove</button></div>';
   };
   $('#s_addnew').onclick = function () { $('#s_new').insertAdjacentHTML('beforeend', newBox()); var b = $$('#s_new .s_nf').pop(); b.querySelector('[data-nf=name]').focus(); };
@@ -1283,8 +1288,8 @@ ROUTES.stock = function (editDay) {
       if (seen[k]) { toast(name + ' is in twice'); return null; }
       if (sm === '' && lg === '') { toast('Add how many small or big tubs of ' + name); boxes[i].querySelector('[data-nf=small]').focus(); return null; }
       seen[k] = 1;
-      var S2 = Math.max(0, Math.round(Number(sm) || 0)), L2 = Math.max(0, Math.round(Number(lg) || 0));
-      out.push({ flavour: name, stacks: '', height: '', lextra: lg === '' ? '' : L2, large: L2, trays: sm === '' ? '' : r2(S2 / per, 2), loose: '', small: S2, napolis: '', batch: batch, bb: bb, isNew: true });
+      var T2 = Math.max(0, Number(sm) || 0), S2 = Math.round(T2 * per), L2 = Math.max(0, Math.round(Number(lg) || 0));
+      out.push({ flavour: name, stacks: '', height: '', lextra: lg === '' ? '' : L2, large: L2, trays: sm === '' ? '' : T2, loose: '', small: S2, napolis: '', batch: batch, bb: bb, isNew: true });
     }
     return out;
   };
@@ -1319,6 +1324,8 @@ ROUTES.stock = function (editDay) {
   $$('#app input, #app select').forEach(function (e) { e.addEventListener('input', function () { $('#app').setAttribute('data-dirty', '1'); missing(); }); e.addEventListener('change', missing); });
   missing();
   $('#s_save').onclick = function () {
+    var bt = badTrays($$('[data-k=trays], #s_new [data-nf=small]'));
+    if (bt.length) { bt[0].focus(); return toast('Count small tubs in whole or half trays (e.g. 4 or 4.5)'); }
     var rows = missing(), counted = rows.filter(function (r) { return r.any || r.napolis !== ''; });
     var extra = readNew(); if (!extra) return;
     var made = readMade(); if (!made) return;
@@ -1437,7 +1444,7 @@ ROUTES.ingstock = function () {
     '<div class="grid2">' + field('How much is there', '<span style="display:flex;gap:6px"><input id="n_qty" inputmode="decimal" style="width:110px"><select id="n_unit">' + units.map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></span>') + field('Supplier (if known)', '<input id="n_sup" list="dl_sups2">') + '</div>' +
     '<div id="n_lots"></div><button class="btn soft sm" type="button" id="n_addlot">+ another batch</button>' +
     '<div class="bar"><button class="btn" type="button" id="n_save">Save new item</button></div></div>';
-  render(back() + '<h1>Stock – ingredients & cleaning products</h1>' + curHtml + '<div id="i_fullbox"' + (showFull ? '' : ' style="display:none"') + '><p class="muted">Put how many and the size of each, e.g. <b>8</b> × <b>25</b> kg sugar, <b>2</b> × <b>3</b> kg bubblegum. For things like bleach just put how many and choose <b>each</b>. Sizes are remembered for next time. Leave a line empty if you didn\'t count it. Packaging is counted on the Packaging stock tab.</p>' +
+  render(back() + '<h1>Stock counts</h1>' + '<p class="noprint" style="display:flex;gap:8px;margin:0 0 12px"><a class="btn sm" href="#ingstock">Ingredients & cleaning</a><a class="btn sm soft" href="#packaging">Packaging</a></p>' + curHtml + '<div id="i_fullbox"' + (showFull ? '' : ' style="display:none"') + '><p class="muted">Put how many and the size of each, e.g. <b>8</b> × <b>25</b> kg sugar, <b>2</b> × <b>3</b> kg bubblegum. For things like bleach just put how many and choose <b>each</b>. Sizes are remembered for next time. Leave a line empty if you didn\'t count it. Packaging is counted on the Packaging stock tab.</p>' +
     '<div class="card"><div class="grid2">' + field('Date', inp('i_date', today(), 'date')) + field('Counted by', staffSel('i_by')) + '</div></div>' +
     catNames.map(function (c) {
       return '<div class="card scroll"><h2>' + esc(c) + '</h2><table class="t">' + cats[c].map(function (i) {
@@ -2773,7 +2780,7 @@ ROUTES.packaging = function () {
         return '<tr data-pc="' + esc(i.item) + '"><td>' + esc(short_(i.item)) + '</td><td data-left>' + leftTxt(i, g) + '</td><td style="width:70px"><button class="btn soft sm" type="button" data-pedit="' + esc(i.item) + '">Edit</button></td></tr>';
       }).join('') + '</table>';
     }).join('') + '</div>';
-  render(back() + '<h1>Packaging stock</h1>' + curHtml + '<div id="g_fullbox"' + (showFull ? '' : ' style="display:none"') + '><p class="muted">Count the <b>boxes</b> of each. Check the number in a box beside each heading – change it if a box holds a different amount. Labels: count the rolls (a part roll can be a half, e.g. 2.5). Leave a box empty if you didn\'t count it. Anything not on the list – add it at the bottom.</p>' +
+  render(back() + '<h1>Stock counts</h1>' + '<p class="noprint" style="display:flex;gap:8px;margin:0 0 12px"><a class="btn sm soft" href="#ingstock">Ingredients & cleaning</a><a class="btn sm" href="#packaging">Packaging</a></p>' + curHtml + '<div id="g_fullbox"' + (showFull ? '' : ' style="display:none"') + '><p class="muted">Count the <b>boxes</b> of each. Check the number in a box beside each heading – change it if a box holds a different amount. Labels: count the rolls (a part roll can be a half, e.g. 2.5). Leave a box empty if you didn\'t count it. Anything not on the list – add it at the bottom.</p>' +
     '<div class="card"><div class="grid2">' + field('Date', inp('g_date', today(), 'date')) + field('Counted by', staffSel('g_by')) + '</div></div>' +
     (names.length ? '' : '<div class="card muted">The packaging list is still being set up – add items at the bottom.</div>') +
     names.map(function (g, gi) {
