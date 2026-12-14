@@ -64,6 +64,7 @@ function boot() {
   if ($('#refresh')) $('#refresh').onclick = refreshPage;
   window.addEventListener('pagehide', keepSession); window.addEventListener('beforeunload', keepSession);
   window.addEventListener('hashchange', route);
+  ['input', 'change', 'click'].forEach(function (t) { $('#app').addEventListener(t, function (e) { if (e.isTrusted) pdSaveSoon(); }, true); });
   window.addEventListener('online', function () { sync(); });
   window.addEventListener('offline', paintSync);
   setInterval(function () { sync(); }, 120000);
@@ -104,6 +105,7 @@ function paintSync() {
 // Every save becomes an "op": applied on this device straight away, then sent to Google when there's internet.
 function record(type, data, msg) {
   var op = { id: uid(), type: type, by: S.user, at: new Date().toISOString(), data: data };
+  pdDrop(); // the page's half-typed copy isn't needed once it's saved
   S.queue.push(op); save(LS.queue, S.queue);
   applyLocal(op, S.data); save(LS.data, S.data);
   toast(msg || (navigator.onLine ? 'Saved' : 'Saved on this device – it will send when back online'));
@@ -211,6 +213,44 @@ function applyLocal(op, data) {
 /* ---------- drafts: half-filled forms survive the app closing ---------- */
 function keepDraft(name, obj) { S.drafts[name] = obj; save(LS.drafts, S.drafts); }
 function dropDraft(name) { delete S.drafts[name]; save(LS.drafts, S.drafts); }
+// Long forms (stock take, temperatures, cleaning, deliveries, counts…) are kept on this tablet as they're typed,
+// so a refresh, a crash or a flat battery doesn't lose anything. Kept for the same day only; cleared when the page is saved.
+var PAGE_DRAFT = { stock: 1, temps: 1, cleaning: 1, pest: 1, deliveries: 1, ingstock: 1, packing: 1, packaging: 1 }, pdT = null;
+function pdName() { var h = (location.hash || '#home').slice(1); return S.user && PAGE_DRAFT[h.split('/')[0]] ? 'page:' + h : ''; }
+function pdFields() {
+  var seen = {}, out = [];
+  $$('#app input, #app select, #app textarea').forEach(function (e) {
+    if (/^(password|file|hidden|button|submit)$/i.test(e.type) || e.readOnly || e.disabled || e.closest('[data-nodraft]')) return;
+    var k = e.id ? '#' + e.id : e.tagName + JSON.stringify(Object.assign({}, e.dataset)) + (e.name || '');
+    seen[k] = (seen[k] || 0) + 1; out.push([k + '@' + seen[k], e]);
+  });
+  return out;
+}
+function pdSaveSoon() { clearTimeout(pdT); pdT = setTimeout(pdSave, 300); }
+function pdSave() {
+  var n = pdName(); if (!n) return;
+  var v = {}; pdFields().forEach(function (p) { var e = p[1]; v[p[0]] = e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? 1 : 0) : e.value; });
+  keepDraft(n, { day: today(), at: Date.now(), v: v, meta: S.pdMeta ? S.pdMeta() : null });
+}
+function pdDrop() { clearTimeout(pdT); var n = pdName(); if (n && S.drafts[n]) dropDraft(n); }
+function pdRestore() {
+  var n = pdName(), d = n && S.drafts[n]; if (!d) return;
+  if (d.day !== today()) { dropDraft(n); return; }
+  if (d.meta && S.pdPrep) S.pdPrep(d.meta);
+  var touched = [];
+  pdFields().forEach(function (p) {
+    if (!(p[0] in d.v)) return; var e = p[1], v = d.v[p[0]];
+    if (e.type === 'checkbox' || e.type === 'radio') { if (!!v !== e.checked) { e.checked = !!v; touched.push(e); } return; }
+    if (String(e.value) === String(v)) return;
+    if (e.tagName === 'SELECT' && !Array.prototype.some.call(e.options, function (o) { return o.value === String(v); })) return;
+    e.value = v; e.classList.remove('auto'); touched.push(e);
+  });
+  if (!touched.length) return;
+  touched.forEach(function (e) { e.dispatchEvent(new Event('input', { bubbles: true })); });
+  $('#app').setAttribute('data-dirty', '1');
+  $('#app').insertAdjacentHTML('afterbegin', '<div class="hint noprint" style="margin-bottom:12px">↩️ <b>Carrying on from where you left off</b> – everything typed on this page was kept. <a href="#" id="pd_discard">Start again</a></div>');
+  $('#pd_discard').onclick = function (ev) { ev.preventDefault(); if (!confirm('Clear everything typed on this page and start again?')) return; dropDraft(n); $('#app').removeAttribute('data-dirty'); route(); };
+}
 
 /* ---------- router ---------- */
 var ROUTES = {};
@@ -228,7 +268,8 @@ function route() {
   if (!S.user && parts[0] !== 'who') { location.hash = 'who'; return; }
   var fn = ROUTES[parts[0]] || ROUTES.home;
   if (parts[0] === 'office' && !isOwner() && S.user !== manager()) fn = ROUTES.home;
-  try { fn.apply(null, parts.slice(1).map(decodeURIComponent)); }
+  S.pdMeta = S.pdPrep = null;
+  try { fn.apply(null, parts.slice(1).map(decodeURIComponent)); pdRestore(); }
   catch (e) { render('<div class="card"><h2>Something went wrong</h2><p class="muted">' + esc(e.message) + '</p><a class="btn" href="#home">Home</a></div>'); console.error(e); }
 }
 function setupScreen() {
@@ -558,10 +599,11 @@ function tubTot(k) {
   var per = setN('Small tubs per tray', 48), v;
   if (k === 's') { var t = g('b_strays'), l = g('b_sloose'); if (t == null && l == null) return ''; return (t || 0) * per + (l || 0); }
   var h = g('b_' + k + 'high'), s = g('b_' + k + 'stacks'), o = g('b_' + k + 'odd');
+  if (k === 'l') { var w = g('b_lwide'), ln = g('b_llong'); s = w == null && ln == null ? null : (w == null ? 1 : w) * (ln == null ? 1 : ln); }
   if (h == null && s == null && o == null) return '';
   return (h || 0) * (s || 0) + (o || 0);
 }
-function tubDetail() { var o = {}; [['sTrays', 'b_strays'], ['sLoose', 'b_sloose'], ['lHigh', 'b_lhigh'], ['lStacks', 'b_lstacks'], ['lOdd', 'b_lodd'], ['nHigh', 'b_nhigh'], ['nStacks', 'b_nstacks'], ['nOdd', 'b_nodd']].forEach(function (p) { o[p[0]] = num(val(p[1])); }); return o; }
+function tubDetail() { var o = {}, w = num(val('b_lwide')), ln = num(val('b_llong')); o.lStacks = w === '' && ln === '' ? '' : (w === '' ? 1 : w) * (ln === '' ? 1 : ln); [['sTrays', 'b_strays'], ['sLoose', 'b_sloose'], ['lHigh', 'b_lhigh'], ['lWide', 'b_lwide'], ['lLong', 'b_llong'], ['lOdd', 'b_lodd'], ['nHigh', 'b_nhigh'], ['nStacks', 'b_nstacks'], ['nOdd', 'b_nodd']].forEach(function (p) { o[p[0]] = num(val(p[1])); }); return o; }
 function showTubs() { [['s', 'b_stot'], ['l', 'b_ltot'], ['n', 'b_ntot']].forEach(function (p) { var t = tubTot(p[0]); $('#' + p[1]).textContent = t === '' ? '–' : t; }); }
 function batchRow(b) {
   var st = b.status === 'Pasteurised' ? '<span class="pill warn">To tub</span>' : b.status === 'Finished' ? '<span class="pill">Sold out</span>' : '<span class="pill ok">' + esc(b.status || 'Tubbed') + '</span>';
@@ -576,7 +618,9 @@ ROUTES.batch = function (no) {
   var b = isNew ? null : (allBatches().find(function (x) { return bid(x) === String(no); }) || allBatches().find(function (x) { return String(x.no) === String(no); }));
   if (!isNew && !b) return render(back('production', 'Production') + '<div class="card">Batch not found.</div>');
   if (b && b.trimmed) return render(back('production', 'Production') + '<h1>Batch ' + esc(b.no) + '</h1><div class="card"><p><b>' + esc(b.flavour) + '</b> · made ' + esc(nice(b.date)) + (b.tub ? ' · tubbed ' + esc(nice(b.tub)) : '') + '</p><p class="muted">This batch is more than 2 weeks old, so its full record is kept on the office computer and in the Google Sheet, not on this device.</p></div>');
-  var draft = S.drafts['batch:' + no], staleDraft = false;
+  // once the tubbing day is over, only Jonny can change a batch record – everyone else sees it read-only
+  var locked = !isNew && b && b.tub && b.tub < today() && !isOwner();
+  var draft = locked ? null : S.drafts['batch:' + no], staleDraft = false;
   // a half-finished copy kept on this tablet is only used if nothing newer has been saved since (from here or another tablet)
   if (draft && b && b.upd && !(draft._at && draft._at >= Date.parse(b.upd))) { staleDraft = true; draft = null; dropDraft('batch:' + no); }
   var plan = D().creamPlan, planMix = plan && plan.week && plan.week >= addDays(monday(today()), -7) ? plan.mix : '';
@@ -635,7 +679,7 @@ ROUTES.batch = function (no) {
     field('Date tubbed', inp('b_tub', x.tub, 'date')) +
     field('Tubbed by', staffSel('b_tby', x.tby || '')) + '</div>' +
     tubRow('Small tubs (150ml)', [['b_strays', tc.sTrays, 'full trays'], '× ' + setN('Small tubs per tray', 48) + ' in a tray  +', ['b_sloose', tc.sLoose, 'loose tubs']], 'b_stot', 'small tubs') +
-    tubRow('Big tubs (500ml)', [['b_lhigh', tc.lHigh, 'tubs high'], '×', ['b_lstacks', tc.lStacks, 'stacks'], '+', ['b_lodd', tc.lOdd, 'odd tubs']], 'b_ltot', 'big tubs') +
+    tubRow('Big tubs (500ml)', [['b_lwide', tc.lWide != null ? tc.lWide : tc.lStacks, 'stacks wide'], '×', ['b_llong', tc.lLong, 'stacks long'], '×', ['b_lhigh', tc.lHigh, 'tubs high'], '+', ['b_lodd', tc.lOdd, 'odd tubs']], 'b_ltot', 'big tubs') +
     '<div class="grid2" style="margin-top:12px">' + field('Number of Napolis', inp('b_nodd', x.napolis !== '' && x.napolis != null ? x.napolis : (tc.nOdd == null ? '' : tc.nOdd), 'number')) + '</div><span id="b_ntot" hidden></span>' +
     '<div class="grid2" style="margin-top:12px">' + field('Weight of a filled small tub (g)', inp('b_sw', x.sw, 'number')) + field('Weight of a filled big tub (g)', inp('b_lw', x.lw, 'number')) + '</div>' +
     '<h3 style="margin-top:18px">Other flavours from this batch</h3><p class="muted small" style="margin-top:-6px">e.g. Apple Crumble and Sticky Toffee Pudding made from some of this mix. They go into stock under this batch number.</p>' +
@@ -735,7 +779,7 @@ ROUTES.batch = function (no) {
   $('#b_edit').onclick = function () { editing = !editing; this.textContent = editing ? '✓ Done' : '✏️ Edit'; $('#b_editbtns').style.display = editing ? '' : 'none'; drawLines(); };
   $('#b_add').onclick = function () { lines.push({ ingredient: '', qty: '', unit: '', batch: '', useBy: '', _manual: true }); drawLines(); };
   $('#b_recalc').onclick = function () { recalc(); dirty(); };
-  ['b_strays', 'b_sloose', 'b_lhigh', 'b_lstacks', 'b_lodd', 'b_nodd'].forEach(function (id) { $('#' + id).addEventListener('input', showTubs); }); showTubs();
+  ['b_strays', 'b_sloose', 'b_lhigh', 'b_lwide', 'b_llong', 'b_lodd', 'b_nodd'].forEach(function (id) { $('#' + id).addEventListener('input', showTubs); }); showTubs();
   $('#b_startnow').onclick = function () { var d = new Date(); $('#b_start').value = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); dirty(); };
   $('#b_tubnow').onclick = function () { $('#b_tub').value = today(); if (!val('b_tby')) $('#b_tby').value = S.user; dirty(); };
   if ($('#discard')) $('#discard').onclick = function (ev) { ev.preventDefault(); dropDraft('batch:' + no); route(); };
@@ -765,6 +809,12 @@ ROUTES.batch = function (no) {
     if (isNew && !cleanedToday) location.hash = 'cleaning/Daily/' + encodeURIComponent(g.no);
     else location.hash = 'production';
   };
+  if (locked) {
+    $$('#app input, #app select, #app textarea').forEach(function (e) { e.disabled = true; });
+    $$('#app button').forEach(function (bt) { if (!/print/i.test(bt.textContent)) bt.style.display = 'none'; });
+    if ($('#b_editbtns')) $('#b_editbtns').style.display = 'none';
+    $('#app h1').insertAdjacentHTML('afterend', '<div class="due noprint" style="background:#eef0f6;border-color:#b9c0d8;color:#1c2140"><span>🔒</span><span><b>View only.</b> This batch was tubbed on ' + esc(nice(b.tub)) + '. Records can be changed on the tubbing day – after that only ' + esc(owner()) + ' can change them. Tell ' + esc(owner()) + ' if something needs correcting.</span></div>');
+  }
 };
 
 /* ---------- food safety checks: after saving one, open the next that needs filling in ---------- */
@@ -1100,13 +1150,15 @@ ROUTES.stock = function (editDay) {
   var inpF = function (f, k, v, mode) { return '<input data-ff="' + esc(f) + '" data-k="' + k + '" inputmode="' + (mode || 'numeric') + '" style="width:80px" value="' + esc(v) + '">'; };
   // a total typed instead of stacks × high is saved as the big tub count on its own
   var totVal = function (f) { return cv(f, 'stacks') === '' && cv(f, 'height') === '' && cv(f, 'lextra') !== '' ? cv(f, 'lextra') : ''; };
+  // stacks are kept as "wide × long" (older counts have just the number of stacks)
+  var wl = function (f) { var st = String(cv(f, 'stacks')).trim(), m = st.match(/^(\d+(?:\.\d+)?)\s*[×x*]\s*(\d+(?:\.\d+)?)$/i); return m ? [m[1], m[2]] : [st, '']; };
   // flavours already in this count stay on the page, even if they've since come off the flavour list (so saving again doesn't lose them)
   var flv = (D().flavours || []).slice(); Object.keys(todays).forEach(function (f) { if (flv.indexOf(f) < 0) flv.push(f); });
   var byWho = todayId ? (src.find(function (x) { return x.date === day; }) || {}).by : null;
   render(back() + '<h1>Ice cream stock take' + (edit ? ' – ' + esc(nice(edit)) : '') + '</h1>' +
     (edit ? '<div class="due" style="background:#e8f0fe;border-color:#9bb5e6;color:#1c2140"><span>✏️</span><span><b>Editing the stock take from ' + esc(nice(edit)) + '.</b> Change anything and press Save – it replaces that count. <a href="#stock">Back to today\'s count</a></span></div>'
       : (mine && lastDay ? '<p class="noprint"><a class="btn soft sm" href="#stock/' + esc(lastDay) + '">✏️ Edit the last stock take (' + esc(nice(lastDay)) + ')</a></p>' : '')) +
-    '<p class="muted">Small tubs: count the full trays of ' + per + ' (half a tray is 0.5, e.g. 4.5). Big tubs: how many stacks × how many tubs high – or just type the total number of big tubs. Napolis: just count them. Anything not counted is highlighted – you can still save.</p>' +
+    '<p class="muted">Small tubs: count the full trays of ' + per + ' (half a tray is 0.5, e.g. 4.5). Big tubs: how many stacks wide × how many stacks long × how many tubs high – or just type the total number of big tubs. Napolis: just count them. Anything not counted is highlighted – you can still save.</p>' +
     (todayId && !edit ? '<div class="hint">Today\'s count is filled in below – change anything and save again.</div>' : '') +
     '<div id="s_miss"></div>' +
     '<div class="card"><div class="grid2">' + field('Date', inp('s_date', day, 'date', mine && !edit ? '' : ' readonly')) + field('Counted by', staffSel('s_by', byWho)) + '</div></div>' +
@@ -1114,10 +1166,10 @@ ROUTES.stock = function (editDay) {
     flv.map(function (f) { var l = last[f], x = fc[f];
       return '<tr data-f="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'trays', trayVal(f), 'decimal') + '</td><td class="stat" data-t="small" style="font-size:20px">–</td>' +
         (mine ? '<td class="muted small noprint">' + (l ? esc(short(l.date)) + ': ' + (l.small || 0) : '–') + '</td><td class="small noprint">' + (x ? wk(x.weeksLeftS) : '–') + '</td>' : '') + '</tr>'; }).join('') + '</table></div>' +
-    '<div class="card"><h2>Big tubs</h2><table class="t"><tr><th>Flavour</th><th>Stacks</th><th>× high</th><th>or total</th><th>Big tubs</th>' + (mine ? '<th class="noprint">Last count</th><th class="noprint">Weeks left</th>' : '') + '</tr>' +
+    '<div class="card"><h2>Big tubs</h2><div class="scroll"><table class="t"><tr><th>Flavour</th><th>Stacks wide</th><th>× stacks long</th><th>× tubs high</th><th>or total</th><th>Big tubs</th>' + (mine ? '<th class="noprint">Last count</th><th class="noprint">Weeks left</th>' : '') + '</tr>' +
     flv.map(function (f) { var l = last[f], x = fc[f];
-      return '<tr data-f2="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'stacks', cv(f, 'stacks')) + '</td><td>' + inpF(f, 'height', cv(f, 'height')) + '</td><td>' + inpF(f, 'ltot', totVal(f)) + '</td><td class="stat" data-t="large" style="font-size:20px">–</td>' +
-        (mine ? '<td class="muted small noprint">' + (l ? esc(short(l.date)) + ': ' + (l.large || 0) : '–') + '</td><td class="small noprint">' + (x ? wk(x.weeksLeftL) : '–') + '</td>' : '') + '</tr>'; }).join('') + '</table></div>' +
+      return '<tr data-f2="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'wide', wl(f)[0]) + '</td><td>' + inpF(f, 'long', wl(f)[1]) + '</td><td>' + inpF(f, 'height', cv(f, 'height')) + '</td><td>' + inpF(f, 'ltot', totVal(f)) + '</td><td class="stat" data-t="large" style="font-size:20px">–</td>' +
+        (mine ? '<td class="muted small noprint">' + (l ? esc(short(l.date)) + ': ' + (l.large || 0) : '–') + '</td><td class="small noprint">' + (x ? wk(x.weeksLeftL) : '–') + '</td>' : '') + '</tr>'; }).join('') + '</table></div></div>' +
     '<div class="card"><h2>Napolis</h2><table class="t"><tr><th>Flavour</th><th>Napolis</th>' + (mine ? '<th class="noprint">Last count</th>' : '') + '</tr>' +
     flv.map(function (f) { var l = last[f];
       return '<tr data-f3="' + esc(f) + '"><td><b>' + esc(f) + '</b></td><td>' + inpF(f, 'napolis', cv(f, 'napolis')) + '</td>' + (mine ? '<td class="muted small noprint">' + (l && l.napolis ? esc(short(l.date)) + ': ' + l.napolis : '–') + '</td>' : '') + '</tr>'; }).join('') + '</table></div>' +
@@ -1188,6 +1240,9 @@ ROUTES.stock = function (editDay) {
   };
   $('#s_addnew').onclick = function () { $('#s_new').insertAdjacentHTML('beforeend', newBox()); var b = $$('#s_new .s_nf').pop(); b.querySelector('[data-nf=name]').focus(); };
   $('#s_new').addEventListener('click', function (e) { var d = e.target.closest('[data-nfdel]'); if (d) d.closest('.s_nf').remove(); });
+  // a kept copy (after a refresh) may have more rows than the page starts with
+  S.pdMeta = function () { return { md: $$('#s_made tr.s_md').length, nf: $$('#s_new .s_nf').length }; };
+  S.pdPrep = function (m) { while ($$('#s_made tr.s_md').length < (m.md || 0)) $('#s_made').insertAdjacentHTML('beforeend', madeRow('', '', '')); while ($$('#s_new .s_nf').length < (m.nf || 0)) $('#s_new').insertAdjacentHTML('beforeend', newBox()); };
   $('#s_new').addEventListener('input', function () { $('#app').setAttribute('data-dirty', '1'); });
   // a flavour name that looks like one already known (on the list, off the list, or a Christmas flavour) – e.g. "Sticky Toffee" / "Sticky Toffee Pudding"
   var lookAlike = function (name) {
@@ -1237,16 +1292,18 @@ ROUTES.stock = function (editDay) {
   function calc(tr) {
     var f = tr.dataset.f, el = function (k) { return $$('[data-k=' + k + ']').find(function (e) { return e.dataset.ff === f; }); };
     var g = function (k) { return Number(el(k).value) || 0; };
-    var tubIn = ['stacks', 'height', 'ltot', 'trays'].some(function (k) { return el(k).value !== ''; });
+    var tubIn = ['wide', 'long', 'height', 'ltot', 'trays'].some(function (k) { return el(k).value !== ''; });
     var useTot = el('ltot').value !== '';
     var odd = useTot || cv(f, 'stacks') === '' ? 0 : (Number(cv(f, 'lextra')) || 0); // odd big tubs from an older count today are kept
-    var L = useTot ? Math.round(g('ltot')) : g('stacks') * g('height') + odd, Sm = Math.round(g('trays') * per);
-    el('stacks').style.opacity = el('height').style.opacity = useTot ? '0.4' : '';
+    var wv = el('wide').value.trim(), lv = el('long').value.trim(), stIn = wv !== '' || lv !== '';
+    var stacks = stIn ? (wv === '' ? 1 : g('wide')) * (lv === '' ? 1 : g('long')) : 0; // one row typed on its own counts as 1 deep
+    var L = useTot ? Math.round(g('ltot')) : stacks * g('height') + odd, Sm = Math.round(g('trays') * per);
+    el('wide').style.opacity = el('long').style.opacity = el('height').style.opacity = useTot ? '0.4' : '';
     var big = $$('tr[data-f2]').find(function (r) { return r.dataset.f2 === f; });
     tr.querySelector('[data-t=small]').textContent = el('trays').value !== '' ? Sm : '–';
-    big.querySelector('[data-t=large]').textContent = useTot || el('stacks').value !== '' || el('height').value !== '' ? L : '–';
+    big.querySelector('[data-t=large]').textContent = useTot || stIn || el('height').value !== '' ? L : '–';
     tr.style.background = tubIn ? '' : AMBER; big.style.background = tubIn ? '' : AMBER;
-    return { any: tubIn, sBlank: el('trays').value === '', lBlank: !useTot && el('stacks').value === '' && el('height').value === '', flavour: f, stacks: useTot ? '' : num(el('stacks').value), height: useTot ? '' : num(el('height').value), lextra: useTot ? L : (odd || ''), large: L, trays: num(el('trays').value), loose: '', small: Sm, napolis: num(el('napolis').value) };
+    return { any: tubIn, sBlank: el('trays').value === '', lBlank: !useTot && !stIn && el('height').value === '', flavour: f, stacks: useTot || !stIn ? '' : (wv !== '' && lv !== '' ? num(wv) + ' × ' + num(lv) : num(wv || lv)), height: useTot ? '' : num(el('height').value), lextra: useTot ? L : (odd || ''), large: L, trays: num(el('trays').value), loose: '', small: Sm, napolis: num(el('napolis').value) };
   }
   function missing() {
     var rows = $$('tr[data-f]').map(calc), notC = rows.filter(function (r) { return !r.any; }).map(function (r) { return r.flavour; });

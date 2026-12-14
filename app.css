@@ -1,6 +1,6 @@
 :root { --navy: #1c2140; --cream: #f6f2ea; --card: #fff; --line: #e6e0d4; --muted: #6f6a60; --ok: #2e7d32; --bad: #b3261e; --warn: #9a6200; --soft: #efe9dd; }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--cream); color: #1d1d1f; font: 17px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; -webkit-text-size-adjust: 100%; }
+html, body { overscroll-behavior-y: none; margin: 0; background: var(--cream); color: #1d1d1f; font: 17px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; -webkit-text-size-adjust: 100%; }
 header#top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: rgba(246, 242, 234, .96); border-bottom: 1px solid var(--line); backdrop-filter: blur(6px); }
 #brand { display: block; line-height: 0; }
 #logo { height: 44px; }
