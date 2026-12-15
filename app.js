@@ -59,7 +59,12 @@ function boot() {
   S.drafts = load(LS.drafts, {});
   S.dev = localStorage.getItem('dk_dev') || ''; if (!S.dev) { S.dev = 'T' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); localStorage.setItem('dk_dev', S.dev); }
   S.role = S.data && S.data._role || '';
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
+  if ('serviceWorker' in navigator) {
+    var hadSW = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(function (r) { S.swReg = r; }).catch(function () { });
+    // a new version has been downloaded in the background: switch to it at the next quiet moment (on the home screen, nothing typed)
+    navigator.serviceWorker.addEventListener('controllerchange', function () { if (hadSW) { S.updateReady = true; applyUpdate(); } });
+  }
   $('#who').onclick = function () { location.hash = 'who'; };
   $('#sync').onclick = function () { sync(true); };
   if ($('#refresh')) $('#refresh').onclick = refreshPage;
@@ -67,7 +72,7 @@ function boot() {
   window.addEventListener('hashchange', route);
   ['input', 'change', 'click'].forEach(function (t) { $('#app').addEventListener(t, function (e) { if (!e.isTrusted) return; if (t !== 'click') S.pdTyped = true; pdSaveSoon(); }, true); });
   // coming back to the app after a while (it was left open in the background): check for anything left unsaved
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { S.hidAt = Date.now(); clearTimeout(pdT); pdSave(); sync(); } else if (S.hidAt && Date.now() - S.hidAt > 5 * 60000) nagUnsaved(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { S.hidAt = Date.now(); clearTimeout(pdT); pdSave(); sync(); } else { if (S.swReg) S.swReg.update().catch(function () { }); applyUpdate(); if (S.hidAt && Date.now() - S.hidAt > 5 * 60000) nagUnsaved(); } });
   window.addEventListener('online', function () { sync(); });
   window.addEventListener('offline', paintSync);
   setInterval(function () { sync(); }, 120000);
@@ -76,6 +81,10 @@ function boot() {
 }
 // A refresh keeps Jonny and Paul signed in: their passcodes are kept for this browser tab only (gone when the app is closed),
 // and only if the app was used in the last 5 minutes – the same as the usual sign-out time.
+function applyUpdate() {
+  if (!S.updateReady || S.syncing || $('#nag') || $('#app').getAttribute('data-dirty')) return;
+  if (/^#?(home)?$/.test(location.hash || '')) location.reload();
+}
 function keepSession() {
   try {
     sessionStorage.setItem('dk_sess', JSON.stringify({ at: Date.now(), user: S.user, jcode: S.jcode && !office() ? S.jcode : null,
@@ -249,7 +258,7 @@ function backupDrafts() {
   Object.keys(S.drafts || {}).forEach(function (k) {
     var d = S.drafts[k]; if (!d || typeof d !== 'object' || !/^(batch|page):/.test(k)) return;
     var at = draftAt(d), id = d.rid || S.dev + ':' + k; if (!at) return;
-    if (k === 'batch:new' && !d.flavour && !d.no) return;
+    if (k.indexOf('batch:') === 0 && !d._typed) { if (d.bk) { dropDraft(k); changed = true; } return; } // opened but nothing entered – not "started"
     // finished on another tablet (its backup has gone from the list since this one was sent)
     if (d.bk && Array.isArray(list) && dataAt > d.bk + 60000 && !list.some(function (u) { return u.id === id; }) && !S.queue.some(function (o) { return o.data && o.data.id === id; })) { delete S.drafts[k]; changed = true; return; }
     if ((d.bk && d.bk >= at) || (draftOpen(k) && Date.now() - at < BACKUP_AFTER)) return;
@@ -305,7 +314,7 @@ function unsavedList() {
       var key = k.slice(6), b = key === 'new' ? null : allBatches().find(function (x) { return bid(x) === key || String(x.no) === key; });
       if (b && b.upd && !(d._at && d._at >= Date.parse(b.upd))) return; // saved since (here or on another tablet)
       if (batchLocked(b)) return; // locked now
-      if (key === 'new' && !d.flavour && !d.no) return;
+      if (!d._typed) return; // opened but nothing entered
       out.push(['#batch/' + encodeURIComponent(key), (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : '') + ': changes not saved']);
     } else if (k.indexOf('page:') === 0) {
       var h = k.slice(5);
@@ -378,6 +387,7 @@ function route() {
   var fn = ROUTES[parts[0]] || ROUTES.home;
   if (parts[0] === 'office' && !isOwner() && S.user !== manager()) fn = ROUTES.home;
   S.pdMeta = S.pdPrep = null; S.pdTyped = false;
+  if (S.updateReady) setTimeout(applyUpdate, 300);
   // a page left without saving is backed up straight away (sent with the next sync)
   setTimeout(function () { var n = S.queue.length; try { backupDrafts(); } catch (e) { } if (S.queue.length > n) sync(); }, 1500);
   if (S.user && S.nagFor !== S.user) { S.nagFor = S.user; setTimeout(nagUnsaved, 900); }
@@ -861,7 +871,9 @@ ROUTES.batch = function (no) {
       id: myId, others: readOthers(), _at: Date.now() };
   }
   var tmr;
-  function dirty() { $('#app').setAttribute('data-dirty', '1'); clearTimeout(tmr); tmr = setTimeout(function () { keepDraft('batch:' + no, gather()); }, 400); }
+  // the kept copy only counts as "started" once something differs from how the page opened (so opening a new batch isn't a reminder)
+  var base = null, sig = function (o) { var c = Object.assign({}, o); delete c._at; delete c._typed; return JSON.stringify(c); };
+  function dirty() { $('#app').setAttribute('data-dirty', '1'); clearTimeout(tmr); tmr = setTimeout(function () { var g = gather(); g._typed = (base !== null && sig(g) !== base) || !!(draft && draft._typed); keepDraft('batch:' + no, g); }, 400); }
   // other flavours tubbed from this batch: flavour + small, big, Napolis
   var otherFl = (D().flavours || []).concat(((D().xmas || {}).flavours || []).map(function (f) { return f.flavour; })).filter(function (f, i, a) { return f && a.indexOf(f) === i; });
   function otherRow(o) {
@@ -927,6 +939,7 @@ ROUTES.batch = function (no) {
     if (isNew && !cleanedToday) location.hash = 'cleaning/Daily/' + encodeURIComponent(g.no);
     else location.hash = 'production';
   };
+  base = sig(gather());
   if (locked) {
     $$('#app input, #app select, #app textarea').forEach(function (e) { e.disabled = true; });
     $$('#app button').forEach(function (bt) { if (!/print/i.test(bt.textContent)) bt.style.display = 'none'; });

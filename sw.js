@@ -1,5 +1,5 @@
 // Keeps the app working with no internet. Bump VERSION whenever the app files change.
-const VERSION = 'dukes-v60';
+const VERSION = 'dukes-v61';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'logo.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
@@ -8,47 +8,12 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return; // records go straight to Google
-  // network first (so updates arrive), fall back to the saved copy when offline
-  // (gives up on the network after 4 seconds – handy where the wifi is weak)
-  const cached = () => caches.match(e.request).then(r => r || (e.request.mode === 'navigate' ? caches.match('index.html') : undefined));
-  const net = fetch(e.request.url, { cache: 'no-cache' }).then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); return r; });
-  const slow = new Promise(res => setTimeout(res, 4000)).then(cached).then(r => r || net);
-  e.respondWith(Promise.race([net.catch(cached), slow]));
+  // The app opens straight from the copy saved on the tablet – instant, even where the wifi is weak or missing.
+  // A fresh copy is fetched in the background; a new VERSION is switched to at the next quiet moment (see applyUpdate in app.js).
+  const key = e.request.mode === 'navigate' ? 'index.html' : e.request;
+  e.respondWith(caches.match(key, { ignoreSearch: true }).then(hit => {
+    const net = fetch(e.request.url, { cache: 'no-cache' }).then(r => { if (r.ok && r.type === 'basic') { const copy = r.clone(); caches.open(VERSION).then(c => c.put(key, copy)); } return r; });
+    if (hit) { e.waitUntil(net.catch(() => { })); return hit; }
+    return net.catch(() => caches.match('index.html'));
+  }));
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
