@@ -67,7 +67,7 @@ function boot() {
   window.addEventListener('hashchange', route);
   ['input', 'change', 'click'].forEach(function (t) { $('#app').addEventListener(t, function (e) { if (!e.isTrusted) return; if (t !== 'click') S.pdTyped = true; pdSaveSoon(); }, true); });
   // coming back to the app after a while (it was left open in the background): check for anything left unsaved
-  document.addEventListener('visibilitychange', function () { if (document.hidden) S.hidAt = Date.now(); else if (S.hidAt && Date.now() - S.hidAt > 5 * 60000) nagUnsaved(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { S.hidAt = Date.now(); clearTimeout(pdT); pdSave(); sync(); } else if (S.hidAt && Date.now() - S.hidAt > 5 * 60000) nagUnsaved(); });
   window.addEventListener('online', function () { sync(); });
   window.addEventListener('offline', paintSync);
   setInterval(function () { sync(); }, 120000);
@@ -234,9 +234,15 @@ function draftLabel(k, d) {
     return (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : ''); }
   var h = k.slice(5); return PAGE_NAMES[h.split('/')[0]] || h;
 }
-// Unsaved work left for 2 hours is backed up to the Google Sheet ("Not finished" tab), so it isn't only on this tablet.
-// Jonny and Paul see it on their home screen and can finish it on any tablet.
-var BACKUP_AFTER = 2 * 3600 * 1000;
+// Unsaved work is backed up to the Google Sheet ("Not finished" tab) as soon as the page is left (or the app is closed),
+// or after 5 minutes with no typing, so it isn't only on this tablet. Jonny, Paul and whoever started it see it on any device.
+var BACKUP_AFTER = 5 * 60 * 1000;
+function draftOpen(k) {
+  if (document.hidden) return false;
+  if (k === pdName()) return true;
+  var h = location.hash || '';
+  return k.indexOf('batch:') === 0 && (h === '#batch' ? 'new' : /^#batch\//.test(h) ? decodeURIComponent(h.slice(7)) : null) === k.slice(6);
+}
 function backupDrafts() {
   if (!S.user || !S.data) return;
   var changed = false, list = D().unfinished, dataAt = D().at ? new Date(D().at).getTime() : 0;
@@ -246,7 +252,7 @@ function backupDrafts() {
     if (k === 'batch:new' && !d.flavour && !d.no) return;
     // finished on another tablet (its backup has gone from the list since this one was sent)
     if (d.bk && Array.isArray(list) && dataAt > d.bk + 60000 && !list.some(function (u) { return u.id === id; }) && !S.queue.some(function (o) { return o.data && o.data.id === id; })) { delete S.drafts[k]; changed = true; return; }
-    if (Date.now() - at < BACKUP_AFTER || (d.bk && d.bk >= at)) return;
+    if ((d.bk && d.bk >= at) || (draftOpen(k) && Date.now() - at < BACKUP_AFTER)) return;
     quietOp('draft', { id: id, page: k, label: draftLabel(k, d), by: d._by || S.user, day: d.day || iso(new Date(at)), at: at, draft: d });
     d.bk = Date.now(); changed = true;
   });
@@ -254,9 +260,12 @@ function backupDrafts() {
 }
 // backed-up work from other tablets (for Jonny and Paul)
 function remoteUnfinished() {
-  if (!(isOwner() || S.user === manager())) return [];
-  return (D().unfinished || []).filter(function (u) { var mine = S.drafts[u.page]; return u.id.indexOf(S.dev + ':') !== 0 && !(mine && mine.rid === u.id); });
+  var boss = isOwner() || S.user === manager();
+  return (D().unfinished || []).filter(function (u) { var mine = S.drafts[u.page]; return (boss || u.by === S.user) && u.id.indexOf(S.dev + ':') !== 0 && !(mine && mine.rid === u.id); });
 }
+// batch records can be changed for 3 days after tubbing – after that only Jonny can change them
+var LOCK_DAYS = 3;
+function batchLocked(b) { return !!(b && b.tub && b.tub < addDays(today(), -LOCK_DAYS) && !isOwner()); }
 function resumeRoute(id) {
   var u = (D().unfinished || []).find(function (x) { return x.id === id; });
   if (!u || !u.draft) { toast('That has already been finished'); location.hash = 'home'; return; }
@@ -295,7 +304,7 @@ function unsavedList() {
     if (k.indexOf('batch:') === 0) {
       var key = k.slice(6), b = key === 'new' ? null : allBatches().find(function (x) { return bid(x) === key || String(x.no) === key; });
       if (b && b.upd && !(d._at && d._at >= Date.parse(b.upd))) return; // saved since (here or on another tablet)
-      if (b && b.tub && b.tub < t && !isOwner()) return; // locked now
+      if (batchLocked(b)) return; // locked now
       if (key === 'new' && !d.flavour && !d.no) return;
       out.push(['#batch/' + encodeURIComponent(key), (key === 'new' ? 'New batch' : 'Batch ' + (d.no || (b && b.no) || '')) + (d.flavour ? ' – ' + d.flavour : '') + ': changes not saved']);
     } else if (k.indexOf('page:') === 0) {
@@ -369,6 +378,8 @@ function route() {
   var fn = ROUTES[parts[0]] || ROUTES.home;
   if (parts[0] === 'office' && !isOwner() && S.user !== manager()) fn = ROUTES.home;
   S.pdMeta = S.pdPrep = null; S.pdTyped = false;
+  // a page left without saving is backed up straight away (sent with the next sync)
+  setTimeout(function () { var n = S.queue.length; try { backupDrafts(); } catch (e) { } if (S.queue.length > n) sync(); }, 1500);
   if (S.user && S.nagFor !== S.user) { S.nagFor = S.user; setTimeout(nagUnsaved, 900); }
   try { fn.apply(null, parts.slice(1).map(decodeURIComponent)); pdRestore(); }
   catch (e) { render('<div class="card"><h2>Something went wrong</h2><p class="muted">' + esc(e.message) + '</p><a class="btn" href="#home">Home</a></div>'); console.error(e); }
@@ -723,8 +734,8 @@ ROUTES.batch = function (no) {
   var b = isNew ? null : (allBatches().find(function (x) { return bid(x) === String(no); }) || allBatches().find(function (x) { return String(x.no) === String(no); }));
   if (!isNew && !b) return render(back('production', 'Production') + '<div class="card">Batch not found.</div>');
   if (b && b.trimmed) return render(back('production', 'Production') + '<h1>Batch ' + esc(b.no) + '</h1><div class="card"><p><b>' + esc(b.flavour) + '</b> · made ' + esc(nice(b.date)) + (b.tub ? ' · tubbed ' + esc(nice(b.tub)) : '') + '</p><p class="muted">This batch is more than 2 weeks old, so its full record is kept on the office computer and in the Google Sheet, not on this device.</p></div>');
-  // once the tubbing day is over, only Jonny can change a batch record – everyone else sees it read-only
-  var locked = !isNew && b && b.tub && b.tub < today() && !isOwner();
+  // 3 days after tubbing, only Jonny can change a batch record – everyone else sees it read-only
+  var locked = !isNew && batchLocked(b);
   var draft = locked ? null : S.drafts['batch:' + no], staleDraft = false;
   // a half-finished copy kept on this tablet is only used if nothing newer has been saved since (from here or another tablet)
   if (draft && b && b.upd && !(draft._at && draft._at >= Date.parse(b.upd))) { staleDraft = true; draft = null; dropDraft('batch:' + no); }
@@ -920,7 +931,7 @@ ROUTES.batch = function (no) {
     $$('#app input, #app select, #app textarea').forEach(function (e) { e.disabled = true; });
     $$('#app button').forEach(function (bt) { if (!/print/i.test(bt.textContent)) bt.style.display = 'none'; });
     if ($('#b_editbtns')) $('#b_editbtns').style.display = 'none';
-    $('#app h1').insertAdjacentHTML('afterend', '<div class="due noprint" style="background:#eef0f6;border-color:#b9c0d8;color:#1c2140"><span>🔒</span><span><b>View only.</b> This batch was tubbed on ' + esc(nice(b.tub)) + '. Records can be changed on the tubbing day – after that only ' + esc(owner()) + ' can change them. Tell ' + esc(owner()) + ' if something needs correcting.</span></div>');
+    $('#app h1').insertAdjacentHTML('afterend', '<div class="due noprint" style="background:#eef0f6;border-color:#b9c0d8;color:#1c2140"><span>🔒</span><span><b>View only.</b> This batch was tubbed on ' + esc(nice(b.tub)) + '. Records can be changed for ' + LOCK_DAYS + ' days after tubbing – after that only ' + esc(owner()) + ' can change them. Tell ' + esc(owner()) + ' if something needs correcting.</span></div>');
   }
 };
 
