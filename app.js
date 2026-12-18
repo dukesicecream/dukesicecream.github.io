@@ -2692,6 +2692,17 @@ function xmasEditor(x, r) {
     '<label class="tick" style="margin-top:8px"><input type="checkbox" data-email checked> Email ' + esc(x.name.split(' ')[0]) + ' the updated order</label>' +
     '<div style="margin-top:10px;display:flex;gap:8px"><button type="button" class="btn sm" data-esave>Save change</button><button type="button" class="btn soft sm" data-ecancel>Cancel</button></div></div>';
 }
+// the printed list: one slim row per order, A–Z by name – only name, order number and ice cream (highlight a row when it's collected)
+function xmasPrintHtml(o, left) {
+  var list = o.filter(function (x) { return !left || !x.collected; }).sort(function (a, b) {
+    var n = function (x) { return String(x.name || '').trim().replace(/\s+/g, ' '); };
+    return n(a).localeCompare(n(b), 'en', { sensitivity: 'base' }) || String(a.no).localeCompare(String(b.no), 'en', { numeric: true });
+  });
+  return '<table><thead><tr><th>Name</th><th>Order no</th><th>Ice cream</th></tr></thead><tbody>' + list.map(function (x) {
+    return '<tr><td class="n">' + esc(String(x.name || '').trim()) + '</td><td class="o">' + esc(x.no) + '</td><td>' + String(x.items).split('\n').filter(Boolean).map(function (l) {
+      var m = l.match(/^(\d+)\s*×\s*(.+)$/); return '<span><b>' + esc(m ? m[1] : '') + '</b>' + (m ? ' × ' : '') + esc(m ? m[2] : l) + '</span>'; }).join(' ') + '</td></tr>';
+  }).join('') + '</tbody></table>';
+}
 function drawXmas(r, mine) {
   var o = r.orders || [], live = o.filter(function (x) { return x.paid || !mine; });
   var paid = o.filter(function (x) { return x.paid; }), byF = {}, tubs = 0;
@@ -2733,7 +2744,10 @@ function drawXmas(r, mine) {
   var vs = r.visits;
   render(back() + '<h1>🎄 Christmas orders</h1>' +
     // order and tub totals are for Jonny only – staff see the per-flavour counts
-    '<style>@media print{body.xp-left .xcol,body.xp-left #x_counts{display:none!important}}@media screen{.noscreen{display:none!important}}</style>' +
+    '<style>@media screen{.noscreen,#x_print{display:none!important}}@media print{@page{size:A4 portrait;margin:9mm}#app>*:not(#x_print):not(style){display:none!important}' +
+    '#x_print table{width:100%;border-collapse:collapse;font-size:10pt;line-height:1.25;color:#000}#x_print th{text-align:left;font-size:8.5pt;border-bottom:1.5px solid #000;padding:0 6px 3px 2px}' +
+    '#x_print td{border-bottom:1px solid #aaa;padding:3.5px 6px 3.5px 2px;vertical-align:top}#x_print tr{break-inside:avoid}#x_print .n{font-weight:700;width:27%}#x_print .o{white-space:nowrap;width:1%;padding-right:14px}#x_print td span{display:inline-block;margin-right:12px}}</style>' +
+    '<div id="x_print">' + xmasPrintHtml(o, false) + '</div>' +
     '<div class="card" id="x_counts">' + (mine ? '<div class="tiles" style="grid-template-columns:repeat(3,1fr)"><div class="tile"><b style="font-size:24px">' + paid.length + '</b><span>orders</span></div><div class="tile"><b style="font-size:24px">' + tubs + '</b><span>big tubs</span></div><div class="tile"><b style="font-size:24px">' + gbp(money) + '</b><span>taken</span></div></div>' : '') +
     (r.collection || s.collection ? '<p class="small"><b>Collection:</b> ' + esc(r.collection || s.collection) + '</p>' : '') +
     xmasTubTable(byF) + '</div>' +
@@ -2743,7 +2757,7 @@ function drawXmas(r, mine) {
     '<div id="x_olist"><p class="small muted noprint" style="margin:6px 0 0">Collected orders move to the bottom of the list.</p>' +
     '<div class="noprint" style="margin-top:8px">' + inp('x_find', '', 'search', ' placeholder="Search name, phone or order no"') + '</div><div id="x_tab">' + (o.filter(function (x) { return !x.collected; }).concat(o.filter(function (x) { return x.collected; })).map(row).join('') || '<p class="muted">No paid orders yet.</p>') + '</div></div>' +
     (mine ? '<button class="btn soft sm noprint" id="x_ref" type="button">Check payments now</button>' + (r.backup ? ' <a class="btn soft sm noprint" target="_blank" href="' + esc(r.backup) + '">Orders backup ↗</a>' : '') : '') + '</div>' + setup);
-  // fold the order list away so the rest of the page is easy to reach (remembered on this device; printing always shows them)
+  // fold the order list away so the rest of the page is easy to reach (remembered on this device; the printed list is separate)
   var fold = function (hide) {
     $('#x_olist').classList.toggle('noscreen', hide); $('#x_fold').textContent = hide ? '▼ Show orders' : '▲ Hide orders';
     try { localStorage.setItem('dukes_xmas_fold', hide ? '1' : ''); } catch (e) { }
@@ -2767,8 +2781,8 @@ function drawXmas(r, mine) {
     if (on) list.appendChild(el); else list.insertBefore(el, list.querySelector('.xo.xcol:not([data-oid="' + id + '"])'));
   };
   var printIt = function (left) {
-    document.body.classList.toggle('xp-left', left);
-    var done = function () { document.body.classList.remove('xp-left'); window.removeEventListener('afterprint', done); };
+    var box = $('#x_print'); box.innerHTML = xmasPrintHtml(o, left);
+    var done = function () { box.innerHTML = xmasPrintHtml(o, false); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done); window.print(); setTimeout(done, 60000);
   };
   $('#x_pall').onclick = function () { printIt(false); };
