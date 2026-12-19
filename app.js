@@ -2744,18 +2744,18 @@ function drawXmas(r, mine) {
   var vs = r.visits;
   render(back() + '<h1>🎄 Christmas orders</h1>' +
     // order and tub totals are for Jonny only – staff see the per-flavour counts
-    '<style>@media screen{.noscreen,#x_print{display:none!important}}@media print{@page{size:A4 portrait;margin:9mm}#app>*:not(#x_print):not(style){display:none!important}' +
+    '<style>@media screen{.noscreen,#x_print,#x_tab .xgone,#x_tab .xno,#x_tab:not(.xview) .xh,#x_tab.xfind .xh{display:none!important}#x_tab{display:flex;flex-direction:column}#x_tab .xh{margin:14px 0 4px;padding:8px 12px;border-radius:10px;background:#eef1f7;font-weight:700}#x_tab.xview .xo:not(.xcol){order:9999}#x_tab.xview .xcol{background:#f1f8f1}#x_tab.xview .xgone:not(.xno),#x_tab.xfind .xgone:not(.xno){display:flex!important}}@media print{@page{size:A4 portrait;margin:9mm}#app>*:not(#x_print):not(style){display:none!important}' +
     '#x_print table{width:100%;border-collapse:collapse;font-size:10pt;line-height:1.25;color:#000}#x_print th{text-align:left;font-size:8.5pt;border-bottom:1.5px solid #000;padding:0 6px 3px 2px}' +
     '#x_print td{border-bottom:1px solid #aaa;padding:3.5px 6px 3.5px 2px;vertical-align:top}#x_print tr{break-inside:avoid}#x_print .n{font-weight:700;width:27%}#x_print .o{white-space:nowrap;width:1%;padding-right:14px}#x_print td span{display:inline-block;margin-right:12px}}</style>' +
     '<div id="x_print">' + xmasPrintHtml(o, false) + '</div>' +
-    '<div class="card" id="x_counts">' + (mine ? '<div class="tiles" style="grid-template-columns:repeat(3,1fr)"><div class="tile"><b style="font-size:24px">' + paid.length + '</b><span>orders</span></div><div class="tile"><b style="font-size:24px">' + tubs + '</b><span>big tubs</span></div><div class="tile"><b style="font-size:24px">' + gbp(money) + '</b><span>taken</span></div></div>' : '') +
+    '<details class="card" id="x_counts"><summary style="cursor:pointer;font-weight:700;font-size:18px;padding:4px 0">Totals and stock</summary>' + (mine ? '<div class="tiles" style="grid-template-columns:repeat(3,1fr)"><div class="tile"><b style="font-size:24px">' + paid.length + '</b><span>orders</span></div><div class="tile"><b style="font-size:24px">' + tubs + '</b><span>big tubs</span></div><div class="tile"><b style="font-size:24px">' + gbp(money) + '</b><span>taken</span></div></div>' : '') +
     (r.collection || s.collection ? '<p class="small"><b>Collection:</b> ' + esc(r.collection || s.collection) + '</p>' : '') +
-    xmasTubTable(byF) + '</div>' +
+    xmasTubTable(byF) + '</details>' +
     (mine && vs ? '<div class="card noprint"><h2>Order page visitors</h2><div class="tiles" style="grid-template-columns:repeat(3,1fr)"><div class="tile"><b style="font-size:24px">' + vs.visitors + '</b><span>people visited</span></div><div class="tile"><b style="font-size:24px">' + vs.ordered + '</b><span>of them ordered</span></div><div class="tile"><b style="font-size:24px">' + (vs.visitors ? Math.round(vs.ordered / vs.visitors * 100) : 0) + '%</b><span>ordered</span></div></div>' +
       '<p class="small muted">Each phone or computer is counted once, however many times they come back, and once more only if they go on to order and pay. Counting started ' + (vs.since ? esc(nice(vs.since)) : 'today') + ', so orders placed before then aren\'t linked to a visit.</p></div>' : '') +
     '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Orders <span class="small muted" style="font-weight:normal">(' + o.length + ')</span></h2><span class="noprint" style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" type="button" id="x_fold"></button><button class="btn soft sm" type="button" id="x_pall">🖨️ Print all</button><button class="btn soft sm" type="button" id="x_pleft">🖨️ Print not collected</button><button class="btn soft sm" type="button" id="x_dl">⬇️ Download</button></span></div>' +
-    '<div id="x_olist"><p class="small muted noprint" style="margin:6px 0 0">Collected orders move to the bottom of the list.</p>' +
-    '<div class="noprint" style="margin-top:8px">' + inp('x_find', '', 'search', ' placeholder="Search name, phone or order no"') + '</div><div id="x_tab">' + (o.filter(function (x) { return !x.collected; }).concat(o.filter(function (x) { return x.collected; })).map(row).join('') || '<p class="muted">No paid orders yet.</p>') + '</div></div>' +
+    '<div id="x_olist"><p class="small muted noprint" style="margin:6px 0 0">Collected orders move to the bottom, then leave the list after 5 minutes. Searching still finds them.</p>' +
+    '<div class="noprint" style="margin-top:8px">' + inp('x_find', '', 'search', ' placeholder="Search name, phone or order no"') + '<button class="btn soft sm" type="button" id="x_vcol" style="margin-top:8px"></button></div><p class="muted noprint" id="x_none" style="display:none"></p><div id="x_tab"><div class="xh" id="x_h1" style="order:-1"></div><div class="xh" id="x_h2" style="order:9998">Still to collect</div>' + (o.filter(function (x) { return !x.collected; }).concat(o.filter(function (x) { return x.collected; })).map(row).join('') || '<p class="muted">No paid orders yet.</p>') + '</div></div>' +
     (mine ? '<button class="btn soft sm noprint" id="x_ref" type="button">Check payments now</button>' + (r.backup ? ' <a class="btn soft sm noprint" target="_blank" href="' + esc(r.backup) + '">Orders backup ↗</a>' : '') : '') + '</div>' + setup);
   // fold the order list away so the rest of the page is easy to reach (remembered on this device; the printed list is separate)
   var fold = function (hide) {
@@ -2765,20 +2765,43 @@ function drawXmas(r, mine) {
   var folded = false; try { folded = localStorage.getItem('dukes_xmas_fold') === '1'; } catch (e) { }
   fold(folded);
   $('#x_fold').onclick = function () { fold(!$('#x_olist').classList.contains('noscreen')); };
-  $('#x_find').oninput = function () { var q = this.value.toLowerCase(); $$('#x_tab .xo').forEach(function (d) { d.style.display = d.dataset.q.indexOf(q) >= 0 || d.textContent.toLowerCase().indexOf(q) >= 0 ? '' : 'none'; }); };
+// a collected order stays at the bottom for 5 minutes (in case of a wrong tick), then only shows under "Show collected orders" or in a search.
+  // The time is kept on the device that ticked it; orders collected on another tablet go straight to the collected list.
+  var AWAY = 5 * 60 * 1000, colAt = {}; try { colAt = JSON.parse(localStorage.getItem('dukes_xmas_colat') || '{}') || {}; } catch (e) { }
+  var setAt = function (id, t) { if (t) colAt[id] = t; else delete colAt[id]; try { localStorage.setItem('dukes_xmas_colat', JSON.stringify(colAt)); } catch (e) { } };
+  var viewCol = false, tidy = function () {
+    var tab = $('#x_tab'); if (!tab) return; var q = $('#x_find').value.trim().toLowerCase(), n = 0, shown = 0;
+    tab.classList.toggle('xview', viewCol); tab.classList.toggle('xfind', !!q);
+    $$('#x_tab .xo').forEach(function (d) {
+      var ord = o.find(function (x) { return String(x.id) === d.dataset.oid; }), col = !!(ord && ord.collected), gone = col && !(Date.now() - (colAt[ord.id] || 0) < AWAY), no = !!q && d.dataset.q.indexOf(q) < 0 && d.textContent.toLowerCase().indexOf(q) < 0;
+      if (col) n++; d.classList.toggle('xgone', gone); d.classList.toggle('xno', no);
+      if (!no && (viewCol || !gone || q)) shown++;
+      d.style.order = '';
+    });
+    // collected orders open as a list at the top, the latest first, with the ones still to collect underneath
+    if (viewCol) $$('#x_tab .xcol').map(function (d, i) { return [d, colAt[d.dataset.oid] || 0, i]; }).sort(function (a, b) { return b[1] - a[1] || a[2] - b[2]; }).forEach(function (x, i) { x[0].style.order = i; });
+    $('#x_h1').textContent = n ? '✓ Collected (' + n + ')' : 'No orders collected yet';
+    $('#x_vcol').textContent = viewCol ? '✕ Hide collected orders' : '✓ Show collected orders (' + n + ')';
+    $('#x_none').style.display = shown || !o.length ? 'none' : ''; $('#x_none').textContent = q ? 'No orders match that search.' : 'Every order has been collected.';
+  };
+  $('#x_vcol').onclick = function () { viewCol = !viewCol; tidy(); };
+  $('#x_find').oninput = tidy;
+  var tabEl = $('#x_tab'), tidyT = setInterval(function () { if (!document.body.contains(tabEl)) return clearInterval(tidyT); tidy(); }, 10000);
+  tidy();
   // tick box → "✓ Collected" once ticked (tap that to undo)
   var setCol = function (id, on) {
     var box = document.querySelector('[data-colbox="' + id + '"]'), ord = o.find(function (x) { return x.id === id; });
-    var was = ord.collected; ord.collected = on; box.innerHTML = xmasColHtml(ord); wireCol(); place(id, on);
+    var was = ord.collected, wasAt = colAt[id]; ord.collected = on; setAt(id, on ? Date.now() : 0); box.innerHTML = xmasColHtml(ord); wireCol(); place(id, on);
     (mine ? ownerCall({ op: 'xmasCollect', id: id, collected: on }) : fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ a: 'xmas', k: S.key, op: 'collect', id: id, collected: on }) }).then(function (x) { return x.json(); }))
       .then(function (x) { if (!x.ok) throw new Error(x.error || 'Not saved'); S.oc = null; toast(on ? 'Marked as collected' : 'Marked as not collected'); })
-      .catch(function (e) { ord.collected = was; box.innerHTML = xmasColHtml(ord); wireCol(); place(id, was); toast((e && e.message) || 'No connection – not saved'); });
+      .catch(function (e) { ord.collected = was; setAt(id, wasAt); box.innerHTML = xmasColHtml(ord); wireCol(); place(id, was); toast((e && e.message) || 'No connection – not saved'); });
   };
   // collected orders sit at the bottom; one un-ticked goes back to the end of the not-collected ones
   var place = function (id, on) {
     var el = document.querySelector('.xo[data-oid="' + id + '"]'), list = $('#x_tab'); if (!el) return;
     el.classList.toggle('xcol', on);
     if (on) list.appendChild(el); else list.insertBefore(el, list.querySelector('.xo.xcol:not([data-oid="' + id + '"])'));
+    tidy();
   };
   var printIt = function (left) {
     var box = $('#x_print'); box.innerHTML = xmasPrintHtml(o, left);
