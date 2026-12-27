@@ -2577,9 +2577,16 @@ function prodAlerts() {
 function lowIngAlert() {
   var low = (D().ingNow || []).filter(function (g) { return g.warn; }); if (!low.length) return '';
   var u = function (g) { return g.est == null ? 'not counted' : 'about ' + r2(g.est, 1) + ' ' + esc(g.unit || '') + ' left' + (g.weeksLeft != null ? ' (' + g.weeksLeft + ' week' + (g.weeksLeft === 1 ? '' : 's') + ')' : ''); };
-  return '<div style="background:#fdecea;border:2px solid #b3262e;color:#5a1712;border-radius:12px;padding:12px 14px;margin-bottom:12px"><b>🛒 Running low – order now</b><br><span class="small">' +
-    low.map(function (g) { return '<b>' + esc(g.name) + '</b>: ' + u(g) + (g.supplier ? ' · ' + esc(g.supplier) : '') + (g.lead ? ' · takes ' + g.lead + ' wk' + (g.lead === 1 ? '' : 's') + ' to come' : ''); }).join('<br>') +
-    '</span><div class="small" style="margin-top:6px">Worked out from the last ingredient count, plus deliveries, minus what the batches have used.</div></div>';
+  // how many 300 L batches the stock left will make (per flavour for flavour ingredients)
+  var bt = function (n) { n = Math.floor(n); return n < 1 ? 'less than 1 batch' : n + ' batch' + (n === 1 ? '' : 'es'); };
+  var bl = function (g) { var b = (g.batches || []).filter(function (x) { return x.left != null; }); if (!b.length) return '';
+    return ' · <b>' + b.slice(0, 3).map(function (x) { return bt(x.left) + (x.base ? '' : ' of ' + esc(x.flavour)); }).join(', ') + '</b> (300 L)'; };
+  var folded = false; try { folded = localStorage.getItem('dukes_low_fold') === '1'; } catch (e) { }
+  return '<div style="background:#fdecea;border:2px solid #b3262e;color:#5a1712;border-radius:12px;padding:12px 14px;margin-bottom:12px">' +
+    '<button type="button" id="low_fold" style="all:unset;cursor:pointer;display:flex;justify-content:space-between;width:100%"><b>🛒 Running low – order now' + (folded ? ' (' + low.length + ')' : '') + '</b><span>' + (folded ? '▸ Show' : '▾ Hide') + '</span></button>' +
+    (folded ? '' : '<span class="small">' +
+    low.map(function (g) { return '<b>' + esc(g.name) + '</b>: ' + u(g) + bl(g) + (g.supplier ? ' · ' + esc(g.supplier) : '') + (g.lead ? ' · takes ' + g.lead + ' wk' + (g.lead === 1 ? '' : 's') + ' to come' : ''); }).join('<br>') +
+    '</span><div class="small" style="margin-top:6px">Worked out from the last ingredient count, plus deliveries, minus what the batches have used. Batches are 300 L, using the saved recipes.</div>') + '</div>';
 }
 // stock take figures that looked wrong when they were saved – not used in any figures until confirmed or corrected here
 function stockCheckAlerts() {
@@ -2592,6 +2599,7 @@ function stockCheckAlerts() {
     }).join('') + '</div>';
 }
 function wireProdAlerts() {
+  var lf = $('#low_fold'); if (lf) lf.onclick = function () { var f = false; try { f = localStorage.getItem('dukes_low_fold') === '1'; localStorage.setItem('dukes_low_fold', f ? '0' : '1'); } catch (e) { } route(); };
   $$('[data-scok]').forEach(function (b) { b.onclick = function () {
     var box = b.closest('[data-sc]'), x = (D().stockChecks || []).find(function (y) { return y.id === b.dataset.scok; }); if (!x) return;
     var sm = num(box.querySelector('[data-k=small]').value), lg = num(box.querySelector('[data-k=large]').value);
@@ -3077,35 +3085,43 @@ function hoursDo(body, msg) {
     S.hv = r; if (msg) toast(msg); drawHours();
   }).catch(function () { toast('No connection – not saved'); });
 }
+// hours shown as hours and minutes, e.g. 5.5833 → "5h 35m"
+function hmText(h) { var m = Math.round((Number(h) || 0) * 60); return Math.floor(m / 60) + 'h ' + pad(m % 60) + 'm'; }
 function drawHours() {
   var v = S.hv, pay = v.level === 'pay';
+  var who = S.hWho && v.entries.concat(v.summary).some(function (x) { return x.name === S.hWho; }) || (S.hWho && v.people.some(function (p) { return p.name === S.hWho; })) ? S.hWho : '';
+  var names = Array.from(new Set(v.people.map(function (p) { return p.name; }).concat(v.summary.map(function (x) { return x.name; })))).sort();
+  var vEntries = who ? v.entries.filter(function (e) { return e.name === who; }) : v.entries, vSummary = who ? v.summary.filter(function (x) { return x.name === who; }) : v.summary;
   var mDate = parse(v.month + '-01'), prev = new Date(mDate), next = new Date(mDate);
   prev.setMonth(prev.getMonth() - 1); next.setMonth(next.getMonth() + 1);
   var mk = function (d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
   var monthName = mDate.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
   var people = v.people.map(function (p) { return { v: p.name, t: p.name + (p.casual ? ' (casual)' : '') }; }).concat([{ v: '__new', t: '+ New casual worker…' }]);
-  var total = v.summary.reduce(function (a, x) { return a + (x.pay || 0); }, 0), totalH = v.summary.reduce(function (a, x) { return a + x.hours; }, 0);
+  var total = vSummary.reduce(function (a, x) { return a + (x.pay || 0); }, 0), totalH = vSummary.reduce(function (a, x) { return a + x.hours; }, 0);
   render(back() + '<h1>' + (pay ? 'Hours & pay' : 'Staff hours') + '</h1>' +
     '<div class="card noprint"><a class="btn soft sm" href="#hours/' + mk(prev) + '">‹ ' + esc(prev.toLocaleDateString('en-GB', { month: 'short' })) + '</a> <b style="margin:0 10px">' + esc(monthName) + '</b> <a class="btn soft sm" href="#hours/' + mk(next) + '">' + esc(next.toLocaleDateString('en-GB', { month: 'short' })) + ' ›</a>' +
     ' <button class="btn alt sm" onclick="window.print()">Print</button> <button class="btn soft sm" id="h_lock">🔒 Lock</button></div>' +
     '<div class="card noprint"><h2>Add hours</h2><div class="grid3">' +
     field('Date', inp('h_date', today(), 'date')) + field('Who', sel('h_name', people, '', 'Choose…')) +
     field('Start', inp('h_start', '', 'time')) + field('Finish', inp('h_fin', '', 'time')) + field('Break (minutes)', inp('h_brk', '', 'number')) +
-    field('…or total hours', inp('h_hrs', '', 'number')) + '</div>' + field('Notes', inp('h_notes', '')) + '<div id="h_fl"></div>' +
+    '</div>' + field('Notes', inp('h_notes', '')) + '<p class="muted small">Start and finish times are needed. Time worked is rounded to the nearest 5 minutes.</p><div id="h_fl"></div>' +
     '<p class="muted" id="h_calc"></p><button class="btn" id="h_add">Save hours</button> <button class="btn alt" id="h_cancel" style="display:none">Cancel edit</button></div>' +
-    (function () { var fl = v.entries.filter(function (e) { return e.flags && e.flags.length; }); return fl.length ? '<div class="due bad"><span>⚠</span><span><b>' + fl.length + ' entr' + (fl.length > 1 ? 'ies' : 'y') + ' to check</b> this month – marked in red below.</span></div>' : ''; })() +
-    '<div class="card"><h2>' + esc(monthName) + ' – totals</h2><div class="printonly">Dukes Ultra Premium Ice Cream</div><table class="t"><tr><th>Name</th><th>Hours</th>' + (pay ? '<th>Rate £/hr</th><th>Pay £</th>' : '') + '</tr>' +
-    (v.summary.map(function (x) { return '<tr><td>' + esc(x.name) + (x.flagged ? ' <span class="pill bad">⚠ ' + x.flagged + '</span>' : '') + '</td><td><b>' + r2(x.hours) + '</b></td>' + (pay ? '<td><input class="h_rate" data-n="' + esc(x.name) + '" inputmode="decimal" value="' + esc(x.rate) + '" style="width:90px"></td><td><b>' + (x.pay == null ? '<span class="muted">set rate</span>' : '£' + x.pay.toFixed(2)) + '</b></td>' : '') + '</tr>'; }).join('') || '<tr><td colspan="4" class="muted">No hours this month yet.</td></tr>') +
-    (v.summary.length ? '<tr><td><b>Total</b></td><td><b>' + r2(totalH) + '</b></td>' + (pay ? '<td></td><td><b>£' + total.toFixed(2) + '</b></td>' : '') + '</tr>' : '') + '</table>' +
+    '<div class="card noprint"><label class="f" style="max-width:320px;margin:0">Show<select id="h_who"><option value="">Everyone</option>' + names.map(function (n) { return '<option' + (n === who ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label></div>' +
+    (function () { var fl = vEntries.filter(function (e) { return e.flags && e.flags.length; }); return fl.length ? '<div class="due bad"><span>⚠</span><span><b>' + fl.length + ' entr' + (fl.length > 1 ? 'ies' : 'y') + ' to check</b> this month – marked in red below.</span></div>' : ''; })() +
+    '<div class="card"><h2>' + esc(monthName) + ' – ' + (who ? esc(who) : 'totals') + '</h2><div class="printonly">Dukes Ultra Premium Ice Cream</div><table class="t"><tr><th>Name</th><th>Hours</th>' + (pay ? '<th>Rate £/hr</th><th>Pay £</th>' : '') + '</tr>' +
+    (vSummary.map(function (x) { return '<tr><td>' + esc(x.name) + (x.flagged ? ' <span class="pill bad">⚠ ' + x.flagged + '</span>' : '') + '</td><td><b>' + hmText(x.hours) + '</b></td>' + (pay ? '<td><input class="h_rate" data-n="' + esc(x.name) + '" inputmode="decimal" value="' + esc(x.rate) + '" style="width:90px"></td><td><b>' + (x.pay == null ? '<span class="muted">set rate</span>' : '£' + x.pay.toFixed(2)) + '</b></td>' : '') + '</tr>'; }).join('') || '<tr><td colspan="4" class="muted">' + (who ? 'No hours for ' + esc(who) + ' this month.' : 'No hours this month yet.') + '</td></tr>') +
+    (vSummary.length > 1 ? '<tr><td><b>Total</b></td><td><b>' + hmText(totalH) + '</b></td>' + (pay ? '<td></td><td><b>£' + total.toFixed(2) + '</b></td>' : '') + '</tr>' : '') + '</table>' +
     (pay ? '<p class="muted small">Pay is hours × rate, before tax, NI or holiday pay. Change a rate and press Enter – it\'s used for the whole month.</p>' : '') + '</div>' +
     (pay ? '<div class="card noprint"><h2>Pay rates</h2><table class="t">' + v.rates.map(function (x) { return '<tr><td>' + esc(x.name) + (x.casual ? ' <span class="pill">casual</span>' : '') + '</td><td>£ <input class="h_rate" data-n="' + esc(x.name) + '" inputmode="decimal" value="' + esc(x.rate) + '" style="width:90px"> per hour</td></tr>'; }).join('') + '</table></div>' : '') +
-    '<div class="card"><h2>Entries</h2><table class="t"><tr><th>Date</th><th>Name</th><th>Times</th><th>Hours</th><th>Notes</th><th class="noprint"></th></tr>' +
-    (v.entries.map(function (e) { var f = e.flags || []; return '<tr' + (f.length ? ' style="background:#fdecea"' : '') + '><td>' + esc(short(e.date)) + '</td><td>' + esc(e.name) + (e.casual ? ' <span class="pill">casual</span>' : '') + '</td><td>' + esc(e.start && e.finish ? e.start + '–' + e.finish + (e.brk ? ' (' + e.brk + ' min break)' : '') : '') + '</td><td><b>' + r2(e.hours) + '</b></td><td>' + esc(e.notes || '') +
+    '<div class="card"><h2>Entries' + (who ? ' – ' + esc(who) : '') + '</h2><table class="t"><tr><th>Date</th><th>Name</th><th>Times</th><th>Hours</th><th>Notes</th><th class="noprint"></th></tr>' +
+    (vEntries.map(function (e) { var f = e.flags || []; return '<tr' + (f.length ? ' style="background:#fdecea"' : '') + '><td>' + esc(short(e.date)) + '</td><td>' + esc(e.name) + (e.casual ? ' <span class="pill">casual</span>' : '') + '</td><td>' + esc(e.start && e.finish ? e.start + '–' + e.finish + (e.brk ? ' (' + e.brk + ' min break)' : '') : '') + '</td><td><b>' + hmText(e.hours) + '</b></td><td>' + esc(e.notes || '') +
       (f.length ? '<br><span class="pill bad">⚠ ' + esc(f.join(' · ')) + '</span>' : '') + (e.log ? '<br><span class="muted small">' + esc(e.log).replace(/\n/g, '<br>') + '</span>' : '') + '<br><span class="muted small">Entered ' + esc(e.created || '') + (e.by ? ' by ' + esc(e.by) : '') + '</span></td>' +
       '<td class="noprint"><button class="btn soft sm" data-edit="' + esc(e.id) + '">✎</button> <button class="btn soft sm" data-del="' + esc(e.id) + '">✕</button></td></tr>'; }).join('') || '<tr><td colspan="6" class="muted">Nothing yet.</td></tr>') + '</table></div>' +
     (v.changes && v.changes.length ? '<div class="card"><h2>Changes this month</h2><table class="t"><tr><th>When</th><th>By</th><th></th><th>Before</th><th>After</th></tr>' + v.changes.map(function (c) { return '<tr><td>' + esc(c.when) + '</td><td>' + esc(c.by) + '</td><td>' + esc(c.what) + '</td><td>' + esc(c.before) + '</td><td>' + esc(c.after || '–') + '</td></tr>'; }).join('') + '</table></div>' : ''));
   $('#h_lock').onclick = function () { S.hcode = null; S.hv = null; location.hash = 'home'; };
-  var calc = function () { var a = val('h_start'), b = val('h_fin'); if (!a || !b) { $('#h_calc').textContent = ''; return; } var m = function (t) { var p = t.split(':'); return +p[0] * 60 + +p[1]; }; var mins = m(b) - m(a); if (mins < 0) mins += 1440; mins -= Number(val('h_brk')) || 0; $('#h_calc').textContent = '= ' + r2(mins / 60) + ' hours'; };
+  var calc = function () { var a = val('h_start'), b = val('h_fin'); if (!a || !b) { $('#h_calc').textContent = ''; return; } var m = function (t) { var p = t.split(':'); return +p[0] * 60 + +p[1]; }; var mins = m(b) - m(a); if (mins < 0) mins += 1440; mins -= Number(val('h_brk')) || 0;
+    var rd = Math.max(0, Math.round(mins / 5) * 5); $('#h_calc').textContent = '= ' + hmText(rd / 60) + (rd !== mins ? ' (' + hmText(Math.max(0, mins) / 60) + ' rounded to the nearest 5 minutes)' : ''); };
+  $('#h_who').onchange = function () { S.hWho = this.value; drawHours(); };
   ['h_start', 'h_fin', 'h_brk'].forEach(function (id) { $('#' + id).oninput = calc; });
   $('#h_name').onchange = function () {
     var s = $('#h_name'); if (s.value !== '__new') return;
@@ -3119,8 +3135,8 @@ function drawHours() {
     var e = v.entries.find(function (x) { return x.id === b.dataset.edit; }); if (!e) return;
     S.hEdit = e.id;
     var s = $('#h_name'); if (!Array.prototype.some.call(s.options, function (o) { return o.value === e.name; })) { var o = document.createElement('option'); o.value = e.name; o.textContent = e.name; s.insertBefore(o, s.lastChild); }
-    s.value = e.name; $('#h_date').value = e.date; $('#h_start').value = e.start; $('#h_fin').value = e.finish; $('#h_brk').value = e.brk || ''; $('#h_hrs').value = e.start && e.finish ? '' : e.hours; $('#h_notes').value = e.notes || '';
-    $('#h_add').textContent = 'Save changes'; $('#h_cancel').style.display = ''; calc(); window.scrollTo(0, 0); toast('Editing – changes are recorded');
+    s.value = e.name; $('#h_date').value = e.date; $('#h_start').value = e.start; $('#h_fin').value = e.finish; $('#h_brk').value = e.brk || ''; $('#h_notes').value = e.notes || '';
+    $('#h_add').textContent = 'Save changes'; $('#h_cancel').style.display = ''; calc(); window.scrollTo(0, 0); toast(e.start && e.finish ? 'Editing – changes are recorded' : 'This entry has no times – put in the start and finish to save a change');
   }; });
   $('#h_cancel').onclick = function () { drawHours(); };
   // which flavour(s) the day's hours go to – the flavour made that day is ticked, they confirm it or pick others
@@ -3138,9 +3154,9 @@ function drawHours() {
   $('#h_add').onclick = function () {
     var opt = $('#h_name').selectedOptions[0], name = val('h_name');
     if (!name || name === '__new') return toast('Choose who');
-    if (!(val('h_start') && val('h_fin')) && !num(val('h_hrs'))) return toast('Enter start and finish times, or the total hours');
+    if (!(val('h_start') && val('h_fin'))) return toast('Enter the start and finish times');
     var isCasual = (opt && opt.dataset.casual === '1') || v.people.some(function (p) { return p.name === name && p.casual; });
-    hoursDo({ op: 'save', e: { id: S.hEdit || uid(), date: val('h_date'), name: name, start: val('h_start'), finish: val('h_fin'), brk: num(val('h_brk')), hours: num(val('h_hrs')), notes: val('h_notes'), casual: isCasual, rate: opt && opt.dataset.rate || '', by: S.user }, dayFl: { date: val('h_date'), flavours: $$('[data-hfl]').filter(function (c) { return c.checked; }).map(function (c) { return c.value; }) } }, 'Hours saved for ' + name);
+    hoursDo({ op: 'save', e: { id: S.hEdit || uid(), date: val('h_date'), name: name, start: val('h_start'), finish: val('h_fin'), brk: num(val('h_brk')), hours: '', notes: val('h_notes'), casual: isCasual, rate: opt && opt.dataset.rate || '', by: S.user }, dayFl: { date: val('h_date'), flavours: $$('[data-hfl]').filter(function (c) { return c.checked; }).map(function (c) { return c.value; }) } }, 'Hours saved for ' + name);
   };
   $$('.h_rate').forEach(function (e) { e.onchange = function () { hoursDo({ op: 'rate', name: e.dataset.n, rate: num(e.value) }, 'Rate saved for ' + e.dataset.n); }; });
   $$('[data-del]').forEach(function (b) { b.onclick = function () { if (confirm('Delete this entry?')) hoursDo({ op: 'delete', id: b.dataset.del }, 'Deleted'); }; });
