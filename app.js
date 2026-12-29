@@ -957,8 +957,15 @@ function strathroyDue() {
   var exp = [['Whipping Cream', (pl.creamPacks || 0) * setN('Cream pack litres', 4) + (pl.cream2 || 0) * setN('Cream small jar litres', 2)], ['Whole Milk', pl.milkL]].filter(function (r) { return r[1] > 0; });
   return exp.length ? { cp: cp, exp: exp } : null;
 }
+// a day's temperatures are done once staff have entered the units that aren't on the freezer probes
+function tempsDoneDays() {
+  var probe = {}; (D().units || []).forEach(function (u) { if (u.probe) probe[u.name] = 1; });
+  var manual = (D().units || []).filter(function (u) { return !u.probe; }).length, have = {};
+  (D().temps || []).forEach(function (x) { if (!manual || Object.keys(x.readings || {}).some(function (k) { return !probe[k]; })) have[x.date] = x; });
+  return have;
+}
 function fscDue() {
-  var out = [], t = today(), have = {}; (D().temps || []).forEach(function (x) { have[x.date] = true; });
+  var out = [], t = today(), have = tempsDoneDays();
   var lm = addDays(monday(t), -7), miss = 0; for (var i = 0; i < 7; i++) if (!have[addDays(lm, i)]) miss++;
   if (miss) out.push(['tempsLast', 'temps/' + lm, '🌡️', 'Last week\'s temperatures', miss + ' day' + (miss > 1 ? 's' : '') + ' to fill in']);
   if ((D().units || []).length && !have[t]) out.push(['tempsToday', 'temps/' + monday(t), '🌡️', 'Today\'s fridge & freezer temperatures', 'Filled in ready – correct any that are wrong']);
@@ -1028,22 +1035,26 @@ ROUTES.cleaning = function (list, batch) {
 
 /* ---------- temperatures: type up the week's paper sheet ---------- */
 ROUTES.temps = function (wk) {
-  var units = D().units || [];
+  var units = D().units || [], PD = D().probeDays || {};
   var have = {}; (D().temps || []).forEach(function (t) { have[t.date] = t; });
-  if (!wk) { var lm = addDays(monday(today()), -7), miss = 0; for (var i = 0; i < 7; i++) if (!have[addDays(lm, i)]) miss++; wk = miss ? lm : monday(today()); }
+  var done = tempsDoneDays();
+  if (!wk) { var lm = addDays(monday(today()), -7), miss = 0; for (var i = 0; i < 7; i++) if (!done[addDays(lm, i)]) miss++; wk = miss ? lm : monday(today()); }
   var days = []; for (var j = 0; j < 7; j++) days.push(addDays(wk, j));
   var focus = null;
   render(back() + '<h1>Fridge & freezer temperatures</h1>' +
-    '<p class="muted">Tap a box to correct it – type or tap a quick number and it jumps to the next day.</p>' +
+    '<p class="muted">Tap a box to correct it – type or tap a quick number and it jumps to the next day.' + (units.some(function (u) { return u.probe; }) ? ' Freezers marked 📡 are recorded automatically from their probes (grey boxes) – only type one in if a day shows as missing.' : '') + '</p>' +
     '<div class="card noprint"><a class="btn soft sm" href="#temps/' + addDays(wk, -7) + '">‹ Week before</a> <b style="margin:0 10px">Week of ' + esc(nice(wk)) + '</b> <a class="btn soft sm" href="#temps/' + addDays(wk, 7) + '">Next week ›</a></div>' +
     '<div class="card scroll"><table class="t tgrid"><tr><th>Day</th>' + units.map(function (u) {
-      return '<th>' + esc(u.name) + '<br><span class="small">' + (u.type === 'Fridge' ? u.lo + ' to ' + u.hi : u.hi + ' or colder') + '</span><br>' + u.quick.map(function (q) { return '<span class="chip" data-q="' + esc(q) + '" data-u="' + esc(u.name) + '">' + esc(q) + '</span>'; }).join('') + '</th>';
+      return '<th>' + (u.probe ? '📡 ' : '') + esc(u.name) + '<br><span class="small">' + (u.type === 'Fridge' ? u.lo + ' to ' + u.hi : u.hi + ' or colder') + '</span><br>' + u.quick.map(function (q) { return '<span class="chip" data-q="' + esc(q) + '" data-u="' + esc(u.name) + '">' + esc(q) + '</span>'; }).join('') + '</th>';
     }).join('') + '<th>Initials</th><th>Action taken if out of range</th></tr>' +
     days.map(function (d, di) {
       var t = have[d] || { readings: {} };
       return '<tr><td><b>' + esc(nice(d).replace(/ \d{4}$/, '')) + '</b></td>' + units.map(function (u, ui) {
         var v = t.readings && t.readings[u.name] != null ? t.readings[u.name] : '';
-        return '<td><input data-d="' + d + '" data-u="' + esc(u.name) + '" data-r="' + di + '" data-c="' + ui + '" inputmode="decimal" value="' + esc(v) + '"></td>';
+        var pr = u.probe && PD[d] && PD[d][u.name];
+        if (pr) return '<td><input data-d="' + d + '" data-u="' + esc(u.name) + '" data-probe="1" disabled value="' + esc(pr.v) + '" title="' + esc(pr.how === 'Day average' ? 'Day\'s average – the ' + pr.at + ' reading was ' + (pr.reading === '' ? 'missing' : pr.reading) : 'Probe reading at ' + pr.at) + '" style="background:#eef1f6;color:#1c2140"><div class="small muted">' + (pr.how === 'Day average' ? 'avg' : 'probe') + '</div></td>';
+        if (u.probe && d >= today()) return '<td><input data-d="' + d + '" data-u="' + esc(u.name) + '" data-probe="1" disabled placeholder="probe" style="background:#eef1f6"><div class="small muted">tomorrow</div></td>';
+        return '<td><input data-d="' + d + '" data-u="' + esc(u.name) + '" data-r="' + di + '" data-c="' + ui + '" inputmode="decimal" value="' + esc(v) + '"' + (u.probe && v === '' ? ' placeholder="missing"' : '') + '></td>';
       }).join('') + '<td><input data-d="' + d + '" data-k="initials" value="' + esc(t.initials || '') + '" style="width:70px"></td><td><input data-d="' + d + '" data-k="action" value="' + esc(t.action || '') + '" style="min-width:180px"></td></tr>';
     }).join('') + '</table></div>' +
     '<div class="bar"><button class="btn" id="t_save">Save week</button></div>');
@@ -1060,12 +1071,12 @@ ROUTES.temps = function (wk) {
   };
   var filled = 0;
   days.forEach(function (d) {
-    if (d > today() || have[d]) return;
-    units.forEach(function (u) { var e = $('input[data-d="' + d + '"][data-u="' + u.name + '"]'); if (e && e.value === '') { e.value = pick(u); e.classList.add('auto'); e.style.background = '#fff4c2'; filled++; } });
+    if (d > today() || done[d]) return;
+    units.forEach(function (u) { if (u.probe) return; var e = $('input[data-d="' + d + '"][data-u="' + u.name + '"]'); if (e && !e.disabled && e.value === '') { e.value = pick(u); e.classList.add('auto'); e.style.background = '#fff4c2'; filled++; } });
     var i = $('input[data-k=initials][data-d="' + d + '"]'); if (i && !i.value) i.value = initials(S.user);
   });
   if (filled) { $('#app').setAttribute('data-dirty', '1'); var h = document.createElement('div'); h.className = 'hint noprint'; h.innerHTML = 'Readings are filled in ready (shaded yellow). Tap any that are wrong and type the right one, then save.'; var c = $('.card.scroll'); c.parentNode.insertBefore(h, c); }
-  $$('input[data-u]').forEach(function (e) { e.onfocus = function () { focus = e; }; e.oninput = function () { e.classList.remove('auto'); e.style.background = ''; mark(e); autoIni(e); $('#app').setAttribute('data-dirty', '1'); }; mark(e); });
+  $$('input[data-u]:not([disabled])').forEach(function (e) { e.onfocus = function () { focus = e; }; e.oninput = function () { e.classList.remove('auto'); e.style.background = ''; mark(e); autoIni(e); $('#app').setAttribute('data-dirty', '1'); }; mark(e); });
   $$('.chip[data-q]').forEach(function (c) {
     c.onmousedown = function (ev) { ev.preventDefault(); };
     c.onclick = function () {
@@ -1078,7 +1089,7 @@ ROUTES.temps = function (wk) {
   });
   $('#t_save').onclick = function () {
     var out = days.map(function (d) {
-      var r = {}; $$('input[data-u][data-d="' + d + '"]').forEach(function (e) { if (e.value !== '') r[e.dataset.u] = num(e.value); });
+      var r = {}; $$('input[data-u][data-d="' + d + '"]').forEach(function (e) { if (!e.disabled && e.value !== '') r[e.dataset.u] = num(e.value); });
       return { date: d, readings: r, initials: $('input[data-k=initials][data-d="' + d + '"]').value.trim(), action: $('input[data-k=action][data-d="' + d + '"]').value.trim() };
     }).filter(function (x) { return Object.keys(x.readings).length || x.initials || x.action; });
     if (!out.length) return toast('Nothing to save yet');
