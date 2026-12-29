@@ -481,7 +481,7 @@ ROUTES.home = function () {
   if (mine && navigator.onLine && (!S.own || Date.now() - S.ownAt > 90000)) loadOwn().then(function (x) { if (x && (location.hash || '#home') === '#home' && !(waiting || []).length && (x.insights.waiting || []).length) route(); });
   var unsent = S.queue.length, fs = fscDue();
   var fsBtn = fs.length ? big('🛡️', 'Food safety checks', fs.length + ' to do: ' + fs.map(function (o) { return o[3]; }).join(' · '), '#fsc', 'Start') : '';
-  render('<h1>Hello ' + esc(S.user.split(' ')[0]) + '</h1>' +
+  render('<h1>Hello ' + esc(S.user.split(' ')[0]) + '</h1>' + liveTempsHtml() +
     (unsent && !navigator.onLine ? '<div class="due"><span>📶</span><span>' + unsent + ' record' + (unsent > 1 ? 's are' : ' is') + ' saved on this device and will send when there\'s internet.</span></div>' : '') +
     fsBtn + remoteUnfinished().map(function (u) { return big('⏳', 'Not finished: ' + u.label, 'Started by ' + (u.by || '?') + ' · ' + (u.day === today() ? 'today' : nice(u.day)) + ' · never saved – tap to check it and save', '#resume/' + encodeURIComponent(u.id), 'Finish it'); }).join('') +
     prodAlerts() + checksAlert() + xmasAlert() + alerts +
@@ -491,10 +491,45 @@ ROUTES.home = function () {
       return '<a class="tile' + (t[4] ? ' dark' : '') + '" href="#' + t[0] + '"><span class="ic">' + t[1] + '</span><span><b>' + esc(t[2]) + '</b><br><small>' + esc(t[3]) + '</small></span></a>';
     }).join('') + '</div>' +
     '<p class="muted center" style="margin-top:28px">Last updated from Google: ' + (D().at ? new Date(D().at).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : 'never') + '</p>');
-  wireProdAlerts();
+  wireProdAlerts(); wireLiveTemps();
   $$('[data-seen]').forEach(function (b) { b.onclick = function () { var s = load('dk_seen', []); s.push(b.dataset.seen); save('dk_seen', s.slice(-200)); route(); }; });
   $$('[data-ordered]').forEach(function (b) { b.onclick = function (ev) { ev.preventDefault(); record('ordered', { id: b.dataset.ordered, by: S.user }, 'Marked as ordered'); D().toOrder = (D().toOrder || []).filter(function (o) { return o.id !== b.dataset.ordered; }); save(LS.data, S.data); route(); }; });
 };
+// Live freezer temperatures: the office PC reads the probes and sends them every 5 minutes while it's on
+function liveTempsHtml() {
+  var pu = (D().units || []).filter(function (u) { return u.probe; }); if (!pu.length) return '';
+  var L = S.live || D().probeNow || null, at = L && L.at ? Number(L.at) : 0, age = at ? (Date.now() - at) / 60000 : Infinity, fresh = age <= 20;
+  var folded = false; try { folded = localStorage.getItem('dukes_live_fold') === '1'; } catch (e) { }
+  var dt = at ? new Date(at) : null, when = dt ? dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + (dt.toDateString() === new Date().toDateString() ? '' : ' on ' + dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })) : '';
+  var by = {}; ((L && L.items) || []).forEach(function (i) { by[i.device] = i; });
+  var warm = fresh && pu.some(function (u) { var i = by[u.probe]; return i && i.v != null && !i.defrost && i.v > u.hi; });
+  var head = '<button type="button" id="live_fold" style="all:unset;cursor:pointer;display:flex;justify-content:space-between;align-items:center;width:100%"><b>🌡️ Freezers now' +
+    (fresh ? ' <span class="small" style="font-weight:normal">· live at ' + esc(when) + '</span>' : ' <span class="small" style="font-weight:normal">· not live</span>') + (warm ? ' <span class="pill bad">too warm</span>' : '') + '</b><span class="small">' + (folded ? '▸ Show' : '▾ Hide') + '</span></button>';
+  var body = '';
+  if (!folded) {
+    if (!at) body = '<p class="small muted" style="margin:8px 0 0">No live readings yet – they appear once the office PC is switched on.</p>';
+    else {
+      if (!fresh) body += '<p class="small" style="margin:8px 0 0;color:#8a5a00">Last readings from ' + esc(when) + ' – the office PC looks to be off (or can\'t reach the freezer controller).</p>';
+      body += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + pu.map(function (u) {
+        var i = by[u.probe], v = i && i.v != null ? i.v : null, bad = fresh && v != null && !(i && i.defrost) && v > u.hi;
+        var tag = i && i.defrost ? 'defrosting' : i && i.alarm ? 'alarm' : bad ? 'too warm' : '';
+        return '<div style="flex:1 1 130px;background:' + (bad || (i && i.alarm) ? '#fdecea' : '#fff') + ';border:1px solid ' + (bad || (i && i.alarm) ? '#b3262e' : '#d9dce8') + ';border-radius:10px;padding:8px 10px;' + (fresh ? '' : 'opacity:.6') + '">' +
+          '<div class="small">' + esc(u.name) + '</div><div style="font-size:22px;font-weight:bold">' + (v == null ? '–' : esc(v.toFixed(1)) + ' °C') + '</div>' + (tag ? '<div class="small" style="color:' + (tag === 'defrosting' ? '#555' : '#b3262e') + '">' + tag + '</div>' : '') + '</div>';
+      }).join('') + '</div>';
+    }
+  }
+  return '<div id="live_box" style="background:#eef1f6;border:2px solid #1c2140;color:#1c2140;border-radius:12px;padding:12px 14px;margin-bottom:12px">' + head + body + '</div>';
+}
+function wireLiveTemps() {
+  var redraw = function () { var b = $('#live_box'); if (!b) return; b.outerHTML = liveTempsHtml(); wireLiveTemps(); };
+  var f = $('#live_fold'); if (f) f.onclick = function () { try { localStorage.setItem('dukes_live_fold', localStorage.getItem('dukes_live_fold') === '1' ? '0' : '1'); } catch (e) { } redraw(); };
+  var get = function () {
+    if (!navigator.onLine || !$('#live_box') || !S.key) return;
+    fetch(API + '?a=probelive&k=' + encodeURIComponent(S.key)).then(function (r) { return r.json(); }).then(function (r) { if (r && r.ok) { S.live = r.live; S.liveAt = Date.now(); redraw(); } }).catch(function () { });
+  };
+  if (!S.liveT) { S.liveT = setInterval(get, 2 * 60 * 1000); }
+  if (!S.liveAt || Date.now() - S.liveAt > 60000) { S.liveAt = Date.now(); get(); }
+}
 // The "To do" board: what needs doing, for everyone
 function todoHtml(due, links) {
   var T = D().todo || {}, boss = isOwner() || S.user === manager(), items = [];
