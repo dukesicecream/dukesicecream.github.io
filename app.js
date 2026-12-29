@@ -502,19 +502,24 @@ function liveTempsHtml() {
   var folded = false; try { folded = localStorage.getItem('dukes_live_fold') === '1'; } catch (e) { }
   var dt = at ? new Date(at) : null, when = dt ? dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + (dt.toDateString() === new Date().toDateString() ? '' : ' on ' + dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })) : '';
   var by = {}; ((L && L.items) || []).forEach(function (i) { by[i.device] = i; });
-  var warm = fresh && pu.some(function (u) { var i = by[u.probe]; return i && i.v != null && !i.defrost && i.v > u.hi; });
-  var head = '<button type="button" id="live_fold" style="all:unset;cursor:pointer;display:flex;justify-content:space-between;align-items:center;width:100%"><b>🌡️ Freezers now' +
-    (fresh ? ' <span class="small" style="font-weight:normal">· live at ' + esc(when) + '</span>' : ' <span class="small" style="font-weight:normal">· not live</span>') + (warm ? ' <span class="pill bad">too warm</span>' : '') + '</b><span class="small">' + (folded ? '▸ Show' : '▾ Hide') + '</span></button>';
+  var isDf = function (i) { return !!(i && (i.defrost || /^(df|defrost|drip)/i.test(i.status || ''))); };
+  var warm = fresh && pu.some(function (u) { var i = by[u.probe]; return i && i.v != null && !isDf(i) && i.v > u.hi; });
+  var nDf = fresh ? pu.filter(function (u) { return isDf(by[u.probe]); }).length : 0;
+  var head = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><button type="button" id="live_fold" style="all:unset;cursor:pointer;flex:1"><b>🌡️ Freezers now' +
+    (fresh ? ' <span class="small" style="font-weight:normal">· live at ' + esc(when) + '</span>' : ' <span class="small" style="font-weight:normal">· not live</span>') + (warm ? ' <span class="pill bad">too warm</span>' : '') + (nDf ? ' <span class="pill" style="background:#e6f0fb;color:#1c4f8a">❄ ' + nDf + ' defrosting</span>' : '') + '</b></button>' +
+    '<button type="button" id="live_ref" class="btn soft sm" title="Get the latest readings">⟳ Refresh</button><button type="button" id="live_fold2" class="btn soft sm">' + (folded ? '▸ Show' : '▾ Hide') + '</button></div>';
   var body = '';
   if (!folded) {
     if (!at) body = '<p class="small muted" style="margin:8px 0 0">No live readings yet – they appear once the office PC is switched on.</p>';
     else {
       if (!fresh) body += '<p class="small" style="margin:8px 0 0;color:#8a5a00">Last readings from ' + esc(when) + ' – the office PC looks to be off (or can\'t reach the freezer controller).</p>';
       body += '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">' + pu.map(function (u) {
-        var i = by[u.probe], v = i && i.v != null ? i.v : null, bad = fresh && v != null && !(i && i.defrost) && v > u.hi;
-        var tag = i && i.defrost ? 'defrosting' : i && i.alarm ? 'alarm' : bad ? 'too warm' : '';
-        return '<div style="flex:1 1 130px;background:' + (bad || (i && i.alarm) ? '#fdecea' : '#fff') + ';border:1px solid ' + (bad || (i && i.alarm) ? '#b3262e' : '#d9dce8') + ';border-radius:10px;padding:8px 10px;' + (fresh ? '' : 'opacity:.6') + '">' +
-          '<div class="small">' + esc(u.name) + '</div><div style="font-size:22px;font-weight:bold">' + (v == null ? '–' : esc(v.toFixed(1)) + ' °C') + '</div>' + (tag ? '<div class="small" style="color:' + (tag === 'defrosting' ? '#555' : '#b3262e') + '">' + tag + '</div>' : '') + '</div>';
+        var i = by[u.probe], v = i && i.v != null ? i.v : null, df = isDf(i), al = !!(i && (i.alarm || /alarm/i.test(i.status || ''))), bad = fresh && v != null && !df && v > u.hi;
+        var st = i && i.status && !/^normal$/i.test(i.status) ? i.status : '';
+        var tag = df ? '❄ In defrost – a higher temperature is normal' : al ? '⚠ Alarm' + (st && !/^alarm$/i.test(st) ? ' (' + st + ')' : '') : bad ? '⚠ Too warm' : st;
+        var bg = df ? '#e6f0fb' : bad || al ? '#fdecea' : '#fff', bd = df ? '#7aa6d6' : bad || al ? '#b3262e' : '#d9dce8';
+        return '<div style="flex:1 1 150px;background:' + bg + ';border:1px solid ' + bd + ';border-radius:10px;padding:8px 10px;' + (fresh ? '' : 'opacity:.6') + '">' +
+          '<div class="small">' + esc(u.name) + '</div><div style="font-size:22px;font-weight:bold">' + (v == null ? '–' : esc(v.toFixed(1)) + ' °C') + '</div>' + (tag ? '<div class="small" style="color:' + (df ? '#1c4f8a' : '#b3262e') + '">' + esc(tag) + '</div>' : '') + '</div>';
       }).join('') + '</div>';
     }
   }
@@ -522,11 +527,18 @@ function liveTempsHtml() {
 }
 function wireLiveTemps() {
   var redraw = function () { var b = $('#live_box'); if (!b) return; b.outerHTML = liveTempsHtml(); wireLiveTemps(); };
-  var f = $('#live_fold'); if (f) f.onclick = function () { try { localStorage.setItem('dukes_live_fold', localStorage.getItem('dukes_live_fold') === '1' ? '0' : '1'); } catch (e) { } redraw(); };
-  var get = function () {
-    if (!navigator.onLine || !$('#live_box') || !S.key) return;
-    fetch(API + '?a=probelive&k=' + encodeURIComponent(S.key)).then(function (r) { return r.json(); }).then(function (r) { if (r && r.ok) { S.live = r.live; S.liveAt = Date.now(); redraw(); } }).catch(function () { });
+  var fold = function () { try { localStorage.setItem('dukes_live_fold', localStorage.getItem('dukes_live_fold') === '1' ? '0' : '1'); } catch (e) { } redraw(); };
+  var f = $('#live_fold'); if (f) f.onclick = fold; var f2 = $('#live_fold2'); if (f2) f2.onclick = fold;
+  var get = function (manual) {
+    if (!$('#live_box') || !S.key) return;
+    if (!navigator.onLine) { if (manual) toast('No internet here'); return; }
+    var was = S.live && S.live.at;
+    fetch(API + '?a=probelive&k=' + encodeURIComponent(S.key)).then(function (r) { return r.json(); }).then(function (r) {
+      if (r && r.ok) { S.live = r.live; S.liveAt = Date.now(); redraw();
+        if (manual) { var at = r.live && r.live.at; toast(!at ? 'No readings yet – is the office PC on?' : Date.now() - at > 20 * 60000 ? 'No new readings – the office PC looks to be off' : at === was ? 'Already up to date – the office PC sends new readings every 5 minutes' : 'Updated'); } }
+    }).catch(function () { if (manual) toast('No connection'); });
   };
+  var rb = $('#live_ref'); if (rb) rb.onclick = function () { rb.disabled = true; rb.textContent = '⟳ …'; get(true); };
   if (!S.liveT) { S.liveT = setInterval(get, 2 * 60 * 1000); }
   if (!S.liveAt || Date.now() - S.liveAt > 60000) { S.liveAt = Date.now(); get(); }
 }
